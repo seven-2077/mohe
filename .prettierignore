@@ -1,0 +1,11 @@
+out
+dist
+# scripts/smoke-packaged.mjs 的运行沙盒(bare 远端 / EPUB 解包目录 / 日志 / JSON 摘要):
+# 一次性运行产物,.gitignore 已排除;prettier 也不该去格式化里面的东西。
+scripts/.smoke-packaged
+# scripts/smoke-headless.mjs 的默认日志目录(一次性运行产物,同上):
+scripts/.smoke-headless
+pnpm-lock.yaml
+LICENSE.md
+tsconfig.json
+tsconfig.*.json

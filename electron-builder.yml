@@ -1,0 +1,145 @@
+# ============================================================================
+# 墨河 打包配置(electron-builder 26.x / M4 Task 3:NSIS 安装包 + 绿色版)
+#
+# 【为什么是 electron-builder.yml 而不是 package.json 的 build 段】(计划里二选一)
+#   ① 仓库本就有这份同名文件(electron-vite 模板带),改动集中一处,package.json 只留「依赖 + 脚本」;
+#   ② YAML 能写注释 —— 「为什么只白名单这三项」「为什么 publish 是 null」这类判断需要留在配置旁,
+#      JSON 里塞不了注释,口径只能落到文档,配置一改就漂;
+#   ③ electron-builder 自己会发现 electron-builder.yml,脚本不必传 --config。
+# ============================================================================
+
+appId: com.mohe.novel
+productName: 墨河
+# 版本号取 package.json 的 version(不再此处覆盖,单一来源);copyright 进 exe 的版本资源,
+# Windows「属性 → 详细信息」里可见。
+copyright: Copyright © 2026 墨河项目组
+
+directories:
+  output: dist
+  buildResources: build
+
+# 业务代码与前端产物打进 app.asar(单文件,减少散落文件被误改/误删)
+asar: true
+
+# ---------------------------------------------------------------------------
+# files:**白名单**。只有 electron-vite 的产物 out/、运行期资源 resources/ 和包元数据
+# package.json 进包。src/、scripts/、内部文档与开发期过程目录根本不在白名单里 ——
+# 下面那几条 `!` 是**双保险**:万一将来有人往白名单里加宽通配(如 `**/*`),这些排除仍然拦得住
+# (源码/测试/仓库内部资料泄漏进安装包是不可接受的,见本里程碑「发布物白名单」硬约束)。
+# ---------------------------------------------------------------------------
+files:
+  - out/**
+  - resources/**
+  - package.json
+  - '!src/**'
+  - '!docs/**'
+  - '!scripts/**'
+  - '!.superpowers/**'
+  - '!**/*.map'
+  - '!**/{.eslintcache,.editorconfig,.gitignore,.npmrc,.prettierignore,.prettierrc.yaml}'
+  - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json,vitest.config.ts,electron.vite.config.ts,eslint.config.mjs,pnpm-lock.yaml,pnpm-workspace.yaml,README.md}'
+  # 依赖**自带**的源码/覆盖产物也不进包:验收口径是「包内无源码」,而 dompurify 的 npm 包里
+  # 顺带发布了 src/*.ts(以及一份 *.cov.* 覆盖率构建),留着会让 `asar list | grep -i src` 出现
+  # 假阳性,排查"是不是漏了源码"时白费功夫。这四个依赖的运行期入口都在 dist//lib/,排掉不影响运行
+  # (打包后已用无窗口冒烟实际启动验证)。
+  - '!**/node_modules/**/src/**'
+  # **例外(必须留着,M4 Task 4 实测踩到的坑)**:debug@4 的 package.json 里 `main` 指向
+  # `./src/index.js` —— 它的**运行期入口就在 src/ 里**,上面那条"一刀切排除 src"会把包打坏:
+  # 打包版启动时 electron-updater → builder-util-runtime → `require('debug')` 直接抛
+  #   Cannot find module '...app.asar\node_modules\debug\src\index.js'
+  # 而更新器把初始化异常静默兜住了(try/catch + console.warn)→ **自动更新永远不生效**,
+  # 不报错、不崩溃 —— 属于最难发现的一类故障。electron-builder 的 files 规则是**后匹配者生效**,
+  # 故这里把 debug 整个包重新加回来(src/ 就是它的产物目录,无法只排一部分)。
+  # 复核手段(静态、不启动任何进程;脚本已在仓库内,M4 Task 5 起):
+  #   pnpm verify:pack        # = verify-packaging.mjs(产物/白名单)+ 本项(依赖入口完整性)
+  #   node scripts/verify-packaged-modules.mjs
+  #   —— 它会遍历 asar 里每个依赖的 package.json,检查 main/exports 指向的入口是否真的在包里
+  #   (debug 这个例外就是被它发现的:入口 src/index.js 曾被"排除所有 src"误伤)。
+  - '**/node_modules/debug/**'
+  - '!**/node_modules/**/{test,tests,__tests__}/**'
+  - '!**/node_modules/**/*.cov.*'
+# 注意:不要在这里排除 node_modules/** —— 主进程产物 out/main/index.js 里仍有
+# `require("@electron-toolkit/utils")` 等**未被打平**的外部依赖,electron-builder 会自动
+# 只收生产依赖(devDependencies 不进包),这正是计划里「不打包开发依赖」的落点。
+
+# resources/ 以真实文件路径交给 Electron 原生层读取(窗口/Tray/快捷方式图标)时不走 asar 虚拟路径,
+# 故按模板口径解包这一层。node:sqlite 是 Node/Electron **内置模块**(打包产物里就是
+# `require("node:sqlite")`),不是 node_modules 里的 .node 原生插件,所以**不需要**为它 asarUnpack。
+asarUnpack:
+  - resources/**
+
+# 无原生模块需要重建(依赖里没有 .node 插件),跳过 rebuild 省时间
+npmRebuild: false
+
+# 打进 asar 的 package.json 里显式钉住入口:electron-vite 产出的是 out/main/index.js,
+# 打包版一旦入口写错就是「双击没反应」这类最难查的故障,这里复述一遍当护栏。
+extraMetadata:
+  main: ./out/main/index.js
+
+win:
+  target:
+    - nsis
+    - portable
+  icon: resources/mohe.ico
+  # 不设 executableName:electron-builder 取 productName → dist/win-unpacked/墨河.exe
+  # (与 Task 3 验收断言「可执行文件 墨河.exe 存在」一致,任务栏/进程名也是产品名)。
+  # 若团队后来更想要 ASCII 可执行文件名,这里加一行 `executableName: mohe` 即可 ——
+  # 安装包/绿色版的**文件名**与快捷方式名不受它影响(它们走 productName)。
+
+# ---------------------------------------------------------------------------
+# artifactName:NSIS 与 portable 需要**两个不同**的文件名,而 win.artifactName 是两者共用的,
+# 所以分别写在目标级字段 nsis.artifactName / portable.artifactName(electron-builder 的
+# 目标级 artifactName 优先于平台级;两者都是官方支持字段,实测产物名见 Task 3 报告)。
+#
+# 【为什么必须是 ASCII(M4 Task 7 修复,原为「墨河-Setup-${version}.exe」)】
+#   只要 artifactName 里带中文,electron-builder 生成 `latest.yml` 时用的却是**它自己推的
+#   ASCII 安全名**(`<package.json name>-setup-<version>.exe`)—— 于是:
+#     实际产物 / 上传到 Release 的资产 = 墨河-Setup-0.1.0.exe(中文)
+#     latest.yml 里的 path / files[].url   = mohe-setup-0.1.0.exe(ASCII)
+#   electron-updater 是**按 latest.yml 的 path 去 Release 取文件**的 → 必然 404,
+#   即"自动更新下载环节永远失败"。中文名还会在 URL 百分号编码、CI 上传/回读、日志乱码等
+#   环节继续制造同类不一致。改成 ASCII 后三者(产物 / 资产 / latest.yml)天然一致。
+#   **界面与快捷方式仍是「墨河」**:productName / shortcutName / uninstallDisplayName 不变,
+#   变的只有**文件名**。详见 README「下载与安装」与「为什么文件名是 ASCII」一节。
+# ---------------------------------------------------------------------------
+nsis:
+  artifactName: mohe-Setup-${version}.exe
+  # 非一键安装:给用户「选安装目录」的机会(国产桌面软件的习惯路径)
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 墨河
+  uninstallDisplayName: 墨河
+  # 默认就是 false,显式写出来:卸载**不**删用户数据(书库/settings.json 在 userData,
+  # 与安装目录无关;误删用户作品的代价远大于残留几个目录)
+  deleteAppDataOnUninstall: false
+  perMachine: false
+
+portable:
+  artifactName: mohe-Portable-${version}.exe
+
+# ---------------------------------------------------------------------------
+# 发布:Task 4(自动更新 + 发布脚本)已落地,这里**仍然**保持 `publish: null`。
+#
+# 为什么保持 null —— M4 Task 4 的「二选一」选了**方案 A(运行时注入 feedURL)**:
+#   ① 本项目尚未配置 git 远端,owner/repo 还不知道;在这里写死一个仓库只会是错的,
+#      而且一旦写错,electron-builder 可能真的往那个仓库发布(误触代价高);
+#   ② 更新源改由主进程在**运行时**传给 electron-updater(`setFeedURL({provider:'github', owner, repo})`),
+#      owner/repo 来自环境变量 MOHE_UPDATE_REPO 或 settings.json 的 update.repo(见 src/main/updater.ts);
+#      换仓库/灰度不需要重新打包。
+#
+# 仍需要 publish 配置的**唯一**场景:让 electron-builder 生成更新元数据 `latest.yml`
+# (缺它 electron-updater 就发现不了新版本,自动更新实际不生效)。那时**不改本文件**,用 CLI 临时注入:
+#   npx electron-builder --win --publish never \
+#     --config.publish.provider=github --config.publish.owner=<owner> --config.publish.repo=<repo>
+# (`--publish never` = 只生成 dist/latest.yml 与 blockmap,不上传;上传是 scripts/release.mjs 的活。)
+# 若将来希望"打包即带更新元数据",把上面那段 publish 段直接写进本文件即可(方案 B),两种口径不冲突。
+#
+# 上传发布物:`pnpm release:dry`(先看清单)/ `pnpm release --repo=owner/repo`(真上传,需 gh 或 GITHUB_TOKEN)。
+# ---------------------------------------------------------------------------
+publish: null
+
+# 平台范围:M4 只发 Windows(Task 5 明确「平台支持范围:Windows」)。模板里的 mac/dmg/appImage/
+# snap/deb 段已移除 —— 留着只会让 `electron-builder --mac/--linux` 看起来可用(本机也跑不出来),
+# 需要时从 git 历史取回(本文件在 Task 3 之前的版本)。
