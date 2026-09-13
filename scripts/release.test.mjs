@@ -4,9 +4,10 @@
  * 真跑(`node scripts/release.mjs --dry-run`)在报告里给出完整输出摘要作为"清单正确"的证据。
  * 全部离线:不联网、不执行 gh、不写盘(只在临时目录里造文件);API 通道用假 fetch 断言调用序列。
  */
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ARTIFACT_BASENAME,
@@ -57,7 +58,16 @@ beforeEach(() => {
 // ===========================================================================
 describe('readPackageVersion', () => {
   it('从 package.json 读出版本(发布的唯一版本来源)', () => {
-    expect(readPackageVersion()).toBe(VERSION)
+    // 注意:**不要在这里写死版本号**。版本会随每次发版变化(0.1.0 → 0.1.1 → 0.1.2 …),
+    // 写死会让"升版本"这个正常动作本身把测试弄红 —— 那不是回归,是测试太脆。
+    // 改成两条更结实的断言:① 语义化版本;② 与 package.json 的 version 字段逐字符一致
+    // (后者才是本用例真正要锁的:函数确实在读那个文件,而不是读常量/缓存)。
+    const pkg = JSON.parse(
+      readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8')
+    )
+    const v = readPackageVersion()
+    expect(v).toMatch(/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/)
+    expect(v).toBe(pkg.version)
   })
 })
 

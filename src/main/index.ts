@@ -12,6 +12,12 @@ import { focusPrimaryWindow } from './singleInstance' // M4 Task 1 ⑤:第二实
 import { indexDbPath } from './search/indexer' // M2b Task 2:搜索索引库路径助手(userData/.search/index.sqlite)
 import { PRIVATE_PACK_DIR_NAME } from './publish/publishSite' // M3 Task 4:私密内容包目录名(唯一口径)
 import { HEADLESS_ENV, HEADLESS_FLAG, isHeadlessRun } from './headless' // M4 Task 2:无窗口模式判定(纯逻辑在 ./headless)
+import {
+  SPLASH_MAX_MS,
+  planSplashClose,
+  shouldCreateSplash,
+  shouldShowSplash
+} from './splash' // v0.1.2:开屏生命周期判定(纯逻辑在 ./splash,含"孤儿开屏"修复)
 import { initUpdater } from './updaterRuntime' // M4 Task 4:自动更新(electron-updater;判定纯逻辑在 ./updater)
 
 /** 默认书库根目录:userData/书库(主进程唯一数据目录,渲染层经 IPC 访问) */
@@ -54,37 +60,77 @@ const HEADLESS =
 // ---------------------------------------------------------------------------
 // 开屏(编排 B · 2.2s)。资源全内联在 resources/splash.html(无外部依赖)。
 //
-// 口径:
+// 口径(判定纯逻辑在 ./splash,可单测):
 //   · **无窗口模式下一律不创建** —— 开屏也是可见窗口,同样受「禁止打开应用窗口」约束;
 //   · `MOHE_DISABLE_SPLASH=1` 可显式关闭(排障 / 用户偏好);
-//   · 主窗口 `ready-to-show` 且开屏已展示满 `SPLASH_MIN_MS` → 关开屏、再显示主窗口,
-//     这样既不闪白屏,也不会出现"开屏一闪而过"的廉价感。
+//   · 主窗口 `ready-to-show` 且开屏已展示满 `SPLASH_MIN_MS` → 关开屏、再显示主窗口。
+//
+// v0.1.2 修的真实 bug(v0.1.1 线上版本):开屏与主窗口是**两个窗口的竞态**,谁先就绪不确定。
+// 旧实现在"主窗口先就绪、开屏还没 show"这条路径上直接 `return`,于是开屏稍后**迟到地显示
+// 在主窗口之上,并且再没有任何代码会关闭它** —— 用户看到的是"屏幕上多了一个关不掉的小窗口";
+// 更糟的是它占着一个未销毁窗口,用户关掉主窗口时 `window-all-closed` 不触发,**应用也不退出**。
+// 现在三路兜底(判定见 ./splash):
+//   ① 主窗口就绪时开屏从没显示过 → 立刻销毁(不留隐形窗口);
+//   ② 开屏自己就绪时主窗口已就绪 → 干脆不显示,直接销毁;
+//   ③ 建窗即挂 `SPLASH_MAX_MS` 硬上限定时器,任何异常路径都不会超过它。
 // ---------------------------------------------------------------------------
-const SPLASH_MIN_MS = 2200
 let splashWindow: BrowserWindow | null = null
 let splashShownAt = 0
+let splashMainReady = false
+let splashDeadline: ReturnType<typeof setTimeout> | null = null
+
+/** 销毁开屏(幂等)。用 `destroy()` 而不是 `close()`:开屏没有任何"保存/确认"语义。 */
+function destroySplash(reason: string): void {
+  if (splashDeadline !== null) {
+    clearTimeout(splashDeadline)
+    splashDeadline = null
+  }
+  const win = splashWindow
+  splashWindow = null
+  if (!win || win.isDestroyed()) return
+  win.destroy()
+  console.log(`[splash] 已销毁开屏(${reason})`)
+}
 
 function createSplash(): void {
-  if (HEADLESS || process.env['MOHE_DISABLE_SPLASH'] === '1') return
-  splashWindow = new BrowserWindow({
+  const disabled = process.env['MOHE_DISABLE_SPLASH'] === '1'
+  if (!shouldCreateSplash({ headless: HEADLESS, disabled })) return
+  splashShownAt = 0
+  const win = new BrowserWindow({
     width: 720,
     height: 420,
     show: false,
     frame: false,
     resizable: false,
     skipTaskbar: true,
+    // 开屏只负责"看着在启动",不该抢走主窗口的焦点
+    focusable: false,
     backgroundColor: '#101316',
     title: '墨河',
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
   })
-  splashWindow.once('ready-to-show', () => {
+  splashWindow = win
+  // ③ 硬上限:任何"谁都没来关它"的路径都会被这根保险丝兜住
+  splashDeadline = setTimeout(() => destroySplash(`超过硬上限 ${SPLASH_MAX_MS}ms`), SPLASH_MAX_MS)
+  win.once('ready-to-show', () => {
+    // ② 主窗口已就绪(或自身已销毁)就别再显示了 —— 否则它会迟到地压在主窗口上
+    if (!shouldShowSplash({ mainReady: splashMainReady, destroyed: win.isDestroyed() })) {
+      destroySplash('主窗口已就绪,跳过显示')
+      return
+    }
     splashShownAt = Date.now()
-    splashWindow?.show()
+    win.show()
   })
-  splashWindow.on('closed', () => {
-    splashWindow = null
+  win.on('closed', () => {
+    if (splashWindow === win) splashWindow = null
   })
-  void splashWindow.loadFile(join(__dirname, '../../resources/splash.html'))
+  void win
+    .loadFile(join(__dirname, '../../resources/splash.html'))
+    .catch((err: unknown) => {
+      // 资源缺失 / 加载失败也要有个了断:不能让一个加载失败的空窗口活下来吊着应用
+      console.log('[splash] 加载失败,跳过开屏:' + String(err))
+      destroySplash('加载失败')
+    })
 }
 
 function createWindow(): void {
@@ -113,18 +159,33 @@ function createWindow(): void {
         `(show=false,isVisible=${mainWindow.isVisible()}),不会显示;渲染层/CDP 照常可用`
     )
   } else {
-    // 有窗口启动(默认):恢复模板行为 —— 页面画好了再显示,避免白屏闪烁。
-    // 有开屏时再多一步:等开屏展示满最短时长,再「关开屏 → 显示主窗口」。
+    // 有窗口启动(默认):页面画好了再显示,避免白屏闪烁。
+    // 有开屏时再多一步:补足开屏的最短展示时长,再「关开屏 → 显示主窗口」。
     mainWindow.on('ready-to-show', () => {
-      if (!splashWindow || splashShownAt === 0) {
-        mainWindow.show()
+      splashMainReady = true
+      const plan = planSplashClose({
+        created: splashWindow !== null,
+        shownAt: splashShownAt,
+        now: Date.now()
+      })
+      const showMain = (): void => {
+        // 等待期间用户可能已经把窗口关掉(或应用正在退出):别去 show 一个已销毁的窗口
+        if (!mainWindow.isDestroyed()) mainWindow.show()
+      }
+      if (!plan.close) {
+        showMain()
         return
       }
-      const wait = Math.max(0, SPLASH_MIN_MS - (Date.now() - splashShownAt))
+      if (plan.waitMs === 0) {
+        // ① 开屏从没显示过(或已满最短时长)→ 立刻销毁再显示主窗口
+        destroySplash(splashShownAt > 0 ? '展示满最短时长' : '未显示过,直接销毁')
+        showMain()
+        return
+      }
       setTimeout(() => {
-        splashWindow?.close()
-        mainWindow.show()
-      }, wait)
+        destroySplash('展示满最短时长')
+        showMain()
+      }, plan.waitMs)
     })
   }
 
