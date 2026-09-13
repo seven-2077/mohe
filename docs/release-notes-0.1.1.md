@@ -44,4 +44,6 @@ README 新增《界面预览》(四张真机截图);CHANGELOG 补 0.1.1 条目�
 - 真机验证:无窗口模式(`--headless`)下 **13/13 冒烟断言通过**,含「渲染层零 console error」与两次 OS 层「无可见窗体」取证
 - 截图取自本版真机运行(而非效果图):`docs/screenshots/`
 
-![主界面 · 正文编辑](https://raw.githubusercontent.com/seven-2077/mohe/main/docs/screenshots/main-editor.jpg)
+![主界面 · 正文编辑](https://github.com/seven-2077/mohe/releases/download/v0.1.1/main-editor.jpg)
+
+![开屏动画](https://github.com/seven-2077/mohe/releases/download/v0.1.1/splash.jpg)
