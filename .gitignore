@@ -5,7 +5,9 @@ node_modules
 dist
 out
 # docs/ = 内部设计文档 / 里程碑实施计划 / 验收清单与决策记录,**不随开源发布**(本地保留):
-docs/
+docs/*
+!docs/screenshots/
+!docs/release-notes-*.md
 # base/ = 本地手工装出来的打包产物目录(墨河.exe / uninstaller / dll / locales 等),
 # 不是源码也不是构建输入,不该出现在 git status 里:
 base/
