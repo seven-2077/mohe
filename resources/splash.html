@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>墨河</title>
+    <style>
+      /* 开屏(编排 B · 2.2s):导轨快切 → 字标揭示 → 仪器带逐条锁定 → 液位块 → 快门收束成 4px 黄线 */
+      :root {
+        --yellow: #fff44f;
+        --l0: #101316;
+        --l1: #15191d;
+        --edge: rgba(255, 255, 255, 0.095);
+        --band: rgba(255, 255, 255, 0.055);
+        --t3: rgba(215, 220, 218, 0.34);
+        --t4: rgba(215, 220, 218, 0.22);
+        --wide: 'Archivo Expanded', Staatliches, 'Arial Narrow', sans-serif;
+        --num: 'Space Grotesk', Bahnschrift, Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+      }
+      html,
+      body {
+        height: 100%;
+        overflow: hidden;
+        background: var(--l0);
+        -webkit-user-select: none;
+        user-select: none;
+      }
+      .stage {
+        position: relative;
+        height: 100%;
+        overflow: hidden;
+        background-color: var(--l0);
+        background-image:
+          radial-gradient(circle at 16% 78%, rgba(255, 244, 79, 0.05), transparent 34%),
+          linear-gradient(200deg, #161a1f 0%, #101316 58%, #0d1014 100%);
+      }
+      .grid {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        mix-blend-mode: screen;
+        background-image:
+          linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+          repeating-linear-gradient(0deg, transparent 0 3px, rgba(255, 255, 255, 0.012) 3px 4px);
+        background-size:
+          48px 48px,
+          48px 48px,
+          auto;
+        opacity: 0.8;
+      }
+      /* 四条导轨 */
+      .rail {
+        position: absolute;
+        background: var(--yellow);
+        z-index: 4;
+      }
+      .rail.t {
+        left: 0;
+        right: 0;
+        top: 0;
+        height: 4px;
+        transform-origin: left;
+        animation: railX 0.28s cubic-bezier(0.2, 0.82, 0.2, 1) both;
+      }
+      .rail.l {
+        left: 0;
+        top: 0;
+        bottom: 0;
+        width: 4px;
+        transform-origin: top;
+        animation: railY 0.3s 0.06s cubic-bezier(0.2, 0.82, 0.2, 1) both;
+      }
+      .rail.b {
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 4px;
+        transform-origin: right;
+        animation: railX 0.28s 0.12s cubic-bezier(0.2, 0.82, 0.2, 1) both;
+      }
+      @keyframes railX {
+        from {
+          transform: scaleX(0);
+        }
+        to {
+          transform: scaleX(1);
+        }
+      }
+      @keyframes railY {
+        from {
+          transform: scaleY(0);
+        }
+        to {
+          transform: scaleY(1);
+        }
+      }
+      .wrap {
+        position: relative;
+        z-index: 3;
+        height: 100%;
+        padding: 46px 52px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+      .top {
+        display: flex;
+        justify-content: space-between;
+        font: 600 7px/1 var(--wide);
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+        color: var(--t4);
+        opacity: 0;
+        animation: fade 0.4s 0.5s both;
+      }
+      .hero {
+        display: flex;
+        align-items: flex-end;
+        gap: 22px;
+      }
+      .word {
+        font:
+          700 68px/0.9 'HarmonyOS Sans SC',
+          'Microsoft YaHei UI',
+          sans-serif;
+        letter-spacing: 0.06em;
+        color: #f2f4f1;
+        clip-path: inset(0 100% 0 0);
+        animation: reveal 0.62s 0.16s cubic-bezier(0.2, 0.82, 0.2, 1) both;
+      }
+      @keyframes reveal {
+        from {
+          clip-path: inset(0 100% 0 0);
+        }
+        to {
+          clip-path: inset(0 0 0 0);
+        }
+      }
+      .cursor {
+        width: 3px;
+        height: 54px;
+        background: var(--yellow);
+        opacity: 0;
+        animation: fade 0.2s 0.62s both;
+      }
+      .sub {
+        margin-top: 10px;
+        font: 600 8px/1.6 var(--wide);
+        letter-spacing: 0.22em;
+        text-transform: uppercase;
+        color: var(--t3);
+        opacity: 0;
+        animation: fade 0.4s 0.7s both;
+      }
+      /* 仪器带 */
+      .bands {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        margin: 26px 0 0;
+      }
+      .brow {
+        display: grid;
+        grid-template-columns: 74px 1fr 46px;
+        align-items: center;
+        gap: 12px;
+        font: 600 7px/1 var(--wide);
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        color: var(--t4);
+        opacity: 0;
+      }
+      .brow .track {
+        height: 2px;
+        background: rgba(255, 255, 255, 0.08);
+        position: relative;
+        overflow: hidden;
+      }
+      .brow .track i {
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 0;
+        background: var(--yellow);
+        animation: fill 0.34s cubic-bezier(0.2, 0.82, 0.2, 1) both;
+      }
+      .brow .val {
+        text-align: right;
+        color: var(--yellow);
+        font-family: var(--num);
+        letter-spacing: 0.1em;
+      }
+      .brow:nth-child(1) {
+        animation: fade 0.22s 0.72s both;
+      }
+      .brow:nth-child(2) {
+        animation: fade 0.22s 0.82s both;
+      }
+      .brow:nth-child(3) {
+        animation: fade 0.22s 0.92s both;
+      }
+      .brow:nth-child(4) {
+        animation: fade 0.22s 1.02s both;
+      }
+      .brow:nth-child(1) .track i {
+        animation-delay: 0.76s;
+      }
+      .brow:nth-child(2) .track i {
+        animation-delay: 0.86s;
+      }
+      .brow:nth-child(3) .track i {
+        animation-delay: 0.96s;
+      }
+      .brow:nth-child(4) .track i {
+        animation-delay: 1.06s;
+      }
+      @keyframes fill {
+        from {
+          width: 0;
+        }
+        to {
+          width: var(--w, 60%);
+        }
+      }
+      @keyframes fade {
+        from {
+          opacity: 0;
+          transform: translateY(3px);
+        }
+        to {
+          opacity: 1;
+          transform: none;
+        }
+      }
+      /* 液位块 + 读数 */
+      .meter {
+        display: flex;
+        align-items: flex-end;
+        gap: 18px;
+        margin-top: 22px;
+      }
+      .blocks {
+        display: flex;
+        gap: 3px;
+        flex: 1;
+        height: 30px;
+        align-items: flex-end;
+      }
+      .blocks i {
+        flex: 1 1 0;
+        height: 10px;
+        background: rgba(255, 255, 255, 0.08);
+      }
+      .blocks i.on {
+        background: var(--yellow);
+        height: 30px;
+      }
+      .blocks i.mid {
+        background: rgba(255, 244, 79, 0.45);
+        height: 22px;
+      }
+      .readout {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        opacity: 0;
+        animation: fade 0.3s 0.9s both;
+      }
+      .readout .n {
+        font: 700 30px/1 var(--num);
+        color: #f5f7f3;
+        font-variant-numeric: tabular-nums;
+      }
+      .readout .u {
+        font: 600 7px/1 var(--wide);
+        letter-spacing: 0.22em;
+        color: var(--yellow);
+      }
+      .foot {
+        display: flex;
+        justify-content: space-between;
+        font: 600 7px/1 var(--wide);
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+        color: var(--t4);
+        opacity: 0;
+        animation: fade 0.4s 1.15s both;
+      }
+      /* 快门:2.2s 时整屏收束成中间一条 4px 黄线 */
+      .shutter {
+        position: absolute;
+        inset: 0;
+        z-index: 6;
+        pointer-events: none;
+      }
+      .shutter i {
+        position: absolute;
+        left: 0;
+        right: 0;
+        height: 50%;
+        background: #0c0f12;
+        animation: shut 0.22s 2.2s cubic-bezier(0.2, 0.82, 0.2, 1) both;
+      }
+      .shutter i.t {
+        top: 0;
+        transform-origin: top;
+      }
+      .shutter i.b {
+        bottom: 0;
+        transform-origin: bottom;
+      }
+      @keyframes shut {
+        from {
+          transform: scaleY(0);
+        }
+        to {
+          transform: scaleY(1);
+        }
+      }
+      .seam {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: calc(50% - 2px);
+        height: 4px;
+        background: var(--yellow);
+        z-index: 7;
+        transform: scaleX(0);
+        transform-origin: left;
+        animation: seam 0.16s 2.28s cubic-bezier(0.2, 0.82, 0.2, 1) both;
+      }
+      @keyframes seam {
+        to {
+          transform: scaleX(1);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          animation-duration: 0.01s !important;
+          animation-delay: 0s !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="stage">
+      <div class="grid"></div>
+      <div class="rail t"></div>
+      <div class="rail l"></div>
+      <div class="rail b"></div>
+
+      <div class="wrap">
+        <div class="top">
+          <span>MOHE · INK TERMINAL</span>
+          <span>BOOT SEQUENCE 01</span>
+        </div>
+
+        <div>
+          <div class="hero">
+            <div class="word">墨河</div>
+            <div class="cursor"></div>
+          </div>
+          <div class="sub">LOCAL-FIRST AI NOVEL WORKBENCH · BRING YOUR OWN KEY</div>
+
+          <div class="bands">
+            <div class="brow">
+              <span>VAULT</span><span class="track"><i style="--w: 88%"></i></span><span class="val">88</span>
+            </div>
+            <div class="brow">
+              <span>INDEX</span><span class="track"><i style="--w: 64%"></i></span><span class="val">64</span>
+            </div>
+            <div class="brow">
+              <span>DIRECTOR</span><span class="track"><i style="--w: 42%"></i></span><span class="val">42</span>
+            </div>
+            <div class="brow">
+              <span>GATE</span><span class="track"><i style="--w: 76%"></i></span><span class="val">76</span>
+            </div>
+          </div>
+
+          <div class="meter">
+            <div class="blocks" id="blocks"></div>
+            <div class="readout">
+              <span class="n" id="pct">00</span><span class="u">% READY</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="foot">
+          <span>GRID 32 / SCALE 01</span>
+          <span>SIGNAL NOMINAL · NODE 07</span>
+        </div>
+      </div>
+
+      <div class="shutter"><i class="t"></i><i class="b"></i></div>
+      <div class="seam"></div>
+    </div>
+
+    <script>
+      // 液位块 + 跳变读数:与 CSS 编排同一条时间线(0 → 100 用 1.4s)
+      const blocks = document.getElementById('blocks')
+      const pct = document.getElementById('pct')
+      const N = 32
+      for (let i = 0; i < N; i++) blocks.appendChild(document.createElement('i'))
+      const cells = [...blocks.children]
+      const STEPS = [0, 7, 15, 24, 33, 41, 55, 63, 72, 81, 88, 94, 100]
+      const t0 = 500
+      const dur = 1400
+      function frame(now) {
+        const t = Math.min(1, Math.max(0, (now - t0) / dur))
+        const step = STEPS[Math.floor(t * (STEPS.length - 1))]
+        const lit = Math.round((step / 100) * N)
+        cells.forEach((c, i) => {
+          c.className = i < lit - 1 ? 'on' : i === lit - 1 && step % 8 !== 0 ? 'mid' : ''
+        })
+        pct.textContent = String(step).padStart(2, '0')
+        if (now - t0 < dur + 120) requestAnimationFrame(frame)
+      }
+      requestAnimationFrame(frame)
+    </script>
+  </body>
+</html>

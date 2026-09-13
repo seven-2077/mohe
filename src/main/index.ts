@@ -51,6 +51,42 @@ const HEADLESS =
   isHeadlessRun({ argv: process.argv, env: process.env }) ||
   app.commandLine.hasSwitch(HEADLESS_FLAG.replace(/^--/, ''))
 
+// ---------------------------------------------------------------------------
+// 开屏(编排 B · 2.2s)。资源全内联在 resources/splash.html(无外部依赖)。
+//
+// 口径:
+//   · **无窗口模式下一律不创建** —— 开屏也是可见窗口,同样受「禁止打开应用窗口」约束;
+//   · `MOHE_DISABLE_SPLASH=1` 可显式关闭(排障 / 用户偏好);
+//   · 主窗口 `ready-to-show` 且开屏已展示满 `SPLASH_MIN_MS` → 关开屏、再显示主窗口,
+//     这样既不闪白屏,也不会出现"开屏一闪而过"的廉价感。
+// ---------------------------------------------------------------------------
+const SPLASH_MIN_MS = 2200
+let splashWindow: BrowserWindow | null = null
+let splashShownAt = 0
+
+function createSplash(): void {
+  if (HEADLESS || process.env['MOHE_DISABLE_SPLASH'] === '1') return
+  splashWindow = new BrowserWindow({
+    width: 720,
+    height: 420,
+    show: false,
+    frame: false,
+    resizable: false,
+    skipTaskbar: true,
+    backgroundColor: '#101316',
+    title: '墨河',
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+  })
+  splashWindow.once('ready-to-show', () => {
+    splashShownAt = Date.now()
+    splashWindow?.show()
+  })
+  splashWindow.on('closed', () => {
+    splashWindow = null
+  })
+  void splashWindow.loadFile(join(__dirname, '../../resources/splash.html'))
+}
+
 function createWindow(): void {
   // Create the browser window.
   const mainWindow = new BrowserWindow({
@@ -77,9 +113,18 @@ function createWindow(): void {
         `(show=false,isVisible=${mainWindow.isVisible()}),不会显示;渲染层/CDP 照常可用`
     )
   } else {
-    // 有窗口启动(默认):恢复模板行为 —— 页面画好了再显示,避免白屏闪烁
+    // 有窗口启动(默认):恢复模板行为 —— 页面画好了再显示,避免白屏闪烁。
+    // 有开屏时再多一步:等开屏展示满最短时长,再「关开屏 → 显示主窗口」。
     mainWindow.on('ready-to-show', () => {
-      mainWindow.show()
+      if (!splashWindow || splashShownAt === 0) {
+        mainWindow.show()
+        return
+      }
+      const wait = Math.max(0, SPLASH_MIN_MS - (Date.now() - splashShownAt))
+      setTimeout(() => {
+        splashWindow?.close()
+        mainWindow.show()
+      }, wait)
     })
   }
 
@@ -171,6 +216,7 @@ if (!gotSingleInstanceLock) {
     // -------------------------------------------------------------------------
     void initUpdater({ settingsFile: DEFAULT_SETTINGS_FILE() })
 
+    createSplash()
     createWindow()
 
     app.on('activate', function () {

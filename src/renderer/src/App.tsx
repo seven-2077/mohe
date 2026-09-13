@@ -229,6 +229,8 @@ function App(): React.JSX.Element {
 
   return (
     <div className="app">
+      {/* 质感层:五层灰阶底 + 密密麻麻的灰线 + 流线等高线(pointer-events:none,不拦事件) */}
+      <div className="ef-bg" aria-hidden="true" />
       <BookHeader
         book={activeBook}
         onUpdate={updateBook}
@@ -238,6 +240,11 @@ function App(): React.JSX.Element {
         onOpenBackup={() => setBackupOpen(true)}
         onOpenPublish={() => setPublishOpen(true)}
       />
+
+      {/* 顶栏下的仪器带:灰色虚竖线 + 一条滑动的黄条(氛围灯挂在条上,唯一运动元素) */}
+      <div className="ef-topline" aria-hidden="true">
+        <i className="ef-mover" />
+      </div>
 
       {/* M4 Task 1 ④:沿用旧数据目录时的首启提示条(仅在 legacy-exists && 可迁移 时出现) */}
       <DataDirNotice key={dataDirVersion} onOpenSettings={() => setSettingsOpen(true)} />

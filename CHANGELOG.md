@@ -4,21 +4,26 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [0.1.1] - 2026-09-13(终末地工业风界面改版)
 
-> 下一个版本(版本号未定)的改动先记在这里;发版时整段移到新的版本号下。
-> 目前唯一在册的版本是初始版本 [`0.1.0`](#010---未发布初始版本),见下。
+> 首个公开版本 `0.1.0` 之后的第一个版本:**界面整体重做 + 开屏动画 + 新应用图标**。
+> 功能与数据格式与 `0.1.0` 完全兼容(不改书库结构、不改 IPC 契约、不改设置格式);`0.1.0` 的完整记录见文末。
 
 ### 新增
 
 - **打包版端到端冒烟入库(`pnpm smoke:packaged`)**:`scripts/smoke-packaged.mjs` —— 在**同一份打包产物**上把主链路走一遍(数据沿用 → 建书/建章/自动保存 → 质检三件套 → 发布/增量/撤销 → EPUB → 整书备份 → 更新器边界 → 0 报错 / 0 原生弹窗),全程 `--headless` 并有 OS 层窗口不可见取证;不依赖 `.superpowers/`,CI 可跑。
 - **`scripts/dist.mjs`(打包入口自带 CA 环境)**:`pnpm dist` / `pnpm dist:dir` 改为调用它 —— 把 `--use-system-ca` 合并进 `NODE_OPTIONS` 后依次跑 `electron-vite build` 与 `electron-builder`,避免换机器第一次打包就撞 `unable to verify the first certificate`。
 - **两道 `latest.yml` 一致性护栏**:`scripts/release.mjs` 的 `checkLatestYmlConsistency()`(发布前校验声明名与 `dist/` 实际文件名逐字符一致,不一致**中止发布**)+ `scripts/verify-packaging.mjs` 的 ②-b(打包校验时一并核对)。
+- **主题层 `src/renderer/src/assets/mohe-theme.css`(终末地工业风)**:整体覆盖 `main.css` 的 `--app-*` 语义变量(浅色中性 → 深色工业),并补齐工业风语法 —— **五层灰阶**(画布 `#101316`,纯黑 `#090b0d` 只做阴影与遮罩)、**唯一黄强调** `#fff44f`、**线条层级**(侧栏 / 右栏 4px、分区横线与卡片顶轨 3px、顶部带下缘 2px、内容行 1px 中性灰)、**硬偏移阴影**与"位移进阴影"按压、**选中态黄覆盖**(+ 8–14% 轻微渐变)、**质感层**(四层灰线 + 240px 无缝流线等高线,内嵌 data URI 以适配 CSP)、**单色分级**(绿 / 红 / 琥珀统一收进同一色系,避免多色相)。
+- **开屏动画 `resources/splash.html` + 主进程开屏窗口**:编排 2.2s —— 四条导轨快切 → 字标揭示 → 四条仪器带锁定 → 液位块读数(0→100)→ 快门收束成 4px 黄线;全内联无外部依赖,支持 `prefers-reduced-motion`;`--headless` / `MOHE_DISABLE_SPLASH=1` 下**不创建**,主窗口 `ready-to-show` 且开屏展示满 2.2s 后再切换(不闪白屏、不"一闪而过")。
+- **README 新增《界面预览》**:四张真机截图(`docs/screenshots/`,主界面 / 书库 / 开屏 / 设置),由无窗口模式驱动 CDP 拍摄,保证与发布产物一致。
 
 ### 变更
 
 - **打包产物文件名改为 ASCII**:`dist/mohe-Setup-<版本>.exe` / `dist/mohe-Portable-<版本>.exe`(原为中文「墨河-Setup-…」/「墨河-Portable-…」)。**界面、快捷方式、开始菜单项、卸载列表项仍是「墨河」**(`productName` / `shortcutName` / `uninstallDisplayName` 未变),变的只有磁盘上的文件名 —— 理由见「[为什么文件名是 ASCII](README.md#为什么文件名是-ascii)」。
 - **`pnpm lint` 基线收口**:`eslint.config.mjs` 把 `.superpowers/**`(gitignored 的开发期过程产物)加入 `ignores` —— 它们贡献了 242 条 `explicit-function-return-type`,不该污染门禁。剔除后 `pnpm lint` 从 **1406 problems(256 errors)** 降到 **628 problems(2 errors / 626 warnings)**;`scripts/**` 仍受完整检查。门禁口径 = eslint 的 `error` 数。
+- **版本号 `0.1.0` → `0.1.1`**:界面改版作为一个正式版本发布,让**已装 `0.1.0` 的用户能通过自动更新收到它**(electron-updater 按版本号比较,同版本号不会触发更新)。产物名随之为 `mohe-Setup-0.1.1.exe` / `mohe-Portable-0.1.1.exe`。
+- **应用图标换新**:`resources/mohe.ico` 由 11 KB 单帧换为 **41 KB / 7 帧**(256、128 用 PNG,64/48/32/24/16 用 DIB + AND 掩码,小尺寸下笔尖仍可辨)。
 
 ### 修复
 

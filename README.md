@@ -6,11 +6,23 @@
 
 技术选型:Electron + electron-vite + React 18/19 + TypeScript(strict)+ Vite + vitest;Markdown 预览用 marked + DOMPurify;全文检索用 Electron 内置 Node 的 `node:sqlite`(FTS5,零新增原生依赖)。包管理 pnpm(Node ≥ 20)。
 
+## 界面预览
+
+> 界面走**终末地工业风**:唯一强调色柠檬黄 `#fff44f`、五层灰阶(纯黑只用于阴影与遮罩,不做大面积底色)、线条层级(侧栏 / 右栏 4px、分区横线 3px、顶部带下缘 2px)、硬偏移阴影与方块指示器、行进黄条的柔光氛围。截图取自 **v0.1.1 真机运行**(Windows 10/11,150% 显示缩放,无窗口模式驱动 CDP 拍摄)。
+
+| 主界面 · 正文编辑 | 书库与章节 |
+| --- | --- |
+| ![主界面](docs/screenshots/main-editor.jpg) | ![书库](docs/screenshots/library.jpg) |
+
+| 开屏(2.2 秒编排) | 设置 · API Key 仅存本机 |
+| --- | --- |
+| ![开屏](docs/screenshots/splash.jpg) | ![设置](docs/screenshots/settings.jpg) |
+
 ## 下载与安装
 
 > **平台支持范围:目前仅 Windows**(Windows 10 / 11 64 位)。macOS / Linux **未适配** —— 开发环境要求见「[开发说明](#开发说明)」。
 
-**首次发布后**,每个版本将在 **GitHub Releases** 页面提供两个产物(⚠️ 仓库**当前还没有建过任何 Release**,`dist/` 里的产物是本机构建结果;版本号以 `package.json` 的 `version` 为准,当前 `0.1.0`):
+每个版本都在 **GitHub Releases** 页面提供两个产物(**首个公开版本 `v0.1.0` 已发布,`v0.1.1` 为界面改版**;版本号以 `package.json` 的 `version` 为准,当前 `0.1.1`):
 
 | 产物               | 文件名                     | 说明                                                                                                                                                                                                                                                                            |
 | ------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -43,8 +55,8 @@ M4 收官阶段实测发现一个**会让自动更新必然失败**的缺陷:`ns
 - **处理(任选其一)**:
   1. 点「**更多信息**」→ 再点「**仍要运行**」(最常用);
   2. **先解除文件锁定**:右键 exe → 「属性」→「常规」标签页最下方勾选「**解除锁定**」→「确定」,再双击运行;
-  3. 命令行等价写法(PowerShell):`Unblock-File .\mohe-Setup-0.1.0.exe`。
-- **想自己确认一下**:`Get-AuthenticodeSignature .\mohe-Setup-0.1.0.exe` → `Status` 会是 `NotSigned`(确实没签名);文件完整性可自行核对:`Get-FileHash .\mohe-Setup-0.1.0.exe -Algorithm SHA256`。
+  3. 命令行等价写法(PowerShell):`Unblock-File .\mohe-Setup-0.1.1.exe`。
+- **想自己确认一下**:`Get-AuthenticodeSignature .\mohe-Setup-0.1.1.exe` → `Status` 会是 `NotSigned`(确实没签名);文件完整性可自行核对:`Get-FileHash .\mohe-Setup-0.1.0.exe -Algorithm SHA256`。
 - 安装器默认**按当前用户安装**(`perMachine: false`),默认路径**不需要管理员权限**;只有你把安装目录选到 `C:\Program Files` 这类受保护位置时,Windows 才会要求提权(UAC)。想彻底不装,直接用绿色版即可。
 
 ## 自动更新
@@ -541,6 +553,6 @@ src/
 ## 许可
 
 - 本项目以 **[MIT 许可证](LICENSE)** 开源:Copyright © 2026 墨河项目组。
-- 版本变更历史见 [`CHANGELOG.md`](CHANGELOG.md)(当前版本 `0.1.0`,初始版本,尚未正式发布)。
+- 版本变更历史见 [`CHANGELOG.md`](CHANGELOG.md)(当前版本 `0.1.1`;`0.1.0` 为首个公开版本,`0.1.1` 为终末地工业风界面改版)。
 - 第三方依赖各自遵循其自身许可证(见 `node_modules/<包名>/LICENSE`);打包版内置的 Electron / Chromium 亦遵循其各自的许可证。
 - 「墨河」「Mohe」仅为本地产品名;本仓库未声明任何商标权。
