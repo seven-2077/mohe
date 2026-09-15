@@ -444,6 +444,8 @@ export interface UpdaterPort {
   setFeedURL(options: { provider: 'github'; owner: string; repo: string }): void
   checkForUpdates(): Promise<unknown> | unknown
   downloadUpdate(): Promise<unknown> | unknown
+  /** 下载完成后立刻退出并安装(「重启安装」按钮;electron-updater 原生,退出进程)。可选=防御。 */
+  quitAndInstall?(): void
   on(event: UpdaterPortEvent, listener: (payload?: unknown) => void): unknown
 }
 
@@ -493,6 +495,8 @@ export type DownloadOutcome = UpdateDownloadView
 export interface UpdaterCore {
   checkNow(opts?: { manual?: boolean }): Promise<CheckOutcome>
   downloadNow(): Promise<DownloadOutcome>
+  /** 下载完成后立刻退出并安装(「重启安装」;未下载完/未启用 → 中文 error,不退出)。 */
+  installNow(): Promise<{ ok: boolean; error?: string }>
   status(): UpdaterStatus
 }
 
@@ -669,6 +673,26 @@ export function createUpdaterCore(options: UpdaterCoreOptions): UpdaterCore {
         return { ok: false, error: state.error ?? '下载更新失败', status: status() }
       }
       return { ok: true, status: status() }
+    },
+
+    /**
+     * 立刻重启并安装已下载好的新版本。
+     * - 未启用 / 没有端口 / 还没下载完 → 中文 error 原样返回(应用不退出,用户可继续);
+     * - 端口没有 quitAndInstall(旧版 electron-updater 形态) → 中文 error,引导用户重启应用安装;
+     * - 成功则端口自行退出进程并拉起安装器(本调用之后主进程代码不再继续跑)。
+     */
+    async installNow(): Promise<{ ok: boolean; error?: string }> {
+      const p = port
+      if (!enabled || p === null) return { ok: false, error: '自动更新未启用' }
+      if (state.phase !== 'downloaded') {
+        return { ok: false, error: '新版本尚未下载完成,请先下载再重启安装' }
+      }
+      if (typeof p.quitAndInstall !== 'function') {
+        return { ok: false, error: '当前版本不支持立即安装,请退出应用后重新打开即自动安装' }
+      }
+      // 这一步会退出进程;不 await(同步调用即触发退出)。
+      safe('重启安装', () => p.quitAndInstall?.())
+      return { ok: true }
     },
 
     status

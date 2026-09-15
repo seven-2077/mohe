@@ -53,10 +53,14 @@ interface ReviewPointProps {
   onOpenSettings?: () => void
 }
 
-const GEARS: ReadonlyArray<{ value: 写作档位; label: string; hint: string }> = [
-  { value: '每章', label: '每章', hint: '每章审阅后停(默认)' },
-  { value: '每卷', label: '每卷', hint: '自动写到当前卷末停' },
-  { value: '全自动', label: '全自动', hint: '自动写到全书完成停' }
+const GEARS: ReadonlyArray<{
+  value: 写作档位
+  title: string
+  desc: string
+}> = [
+  { value: '每章', title: '逐章审计', desc: '每章写完就停,你亲自看、提意见,再往下走' },
+  { value: '每卷', title: '自动连写', desc: '一章接一章自动写,写到当前卷末尾才停下叫你' },
+  { value: '全自动', title: '一键成书', desc: '从头到尾自动写完整本书,中途不停,写完再通读' }
 ]
 
 /** 错误文案兜底。 */
@@ -507,6 +511,32 @@ export default function ReviewPoint({
     }
   }
 
+  /** 【基于一致性问题重写本章】(QualityPanel 回调):脏稿确认 → 带返修意见调 write(旧稿自动快照)→ 重读新稿。 */
+  const repairWithNote = async (repairNote: string): Promise<void> => {
+    const k = key
+    if (k === null || busy !== null || chapter === null) return
+    if (!(await allowDiscardIfDirty())) return
+    discardEdit()
+    const seq = ++seqRef.current
+    setBusy('AI 正在根据一致性问题修订本章…')
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await api.director.write(bookId, k, repairNote)
+      if (seq !== seqRef.current) return
+      const chapters = await api.chapters.list(bookId)
+      if (seq !== seqRef.current) return
+      const ch = chapters.find((c) => c.sortKey === k) ?? chapter
+      await enterReading(ch, res, seq, false) // 新稿视为未审,强制重新走一遍反馈
+      if (seq !== seqRef.current) return
+      setNotice('已按一致性问题在原稿上修订,请继续审阅')
+    } catch (cause) {
+      if (seq !== seqRef.current) return
+      setError(`按问题重写失败 · ${msgOf(cause)}`)
+      setBusy(null)
+    }
+  }
+
   // ---- 编辑模式(正文直改,保存走既有 chapter:save 路径) --------------------------
 
   const startEdit = (): void => {
@@ -725,8 +755,8 @@ export default function ReviewPoint({
 
   // 顶部档位/进度条(任何时候都在;boot 忙碌期选择器禁用防误触)
   const gearBar = (
-    <section className="rp-gearbar" aria-label="自动档位与进度">
-      <div className="rp-gear-seg" role="radiogroup" aria-label="自动续写档位">
+    <section className="rp-gearbar" aria-label="写作模式与进度">
+      <div className="rp-mode-cards" role="radiogroup" aria-label="选择写作模式">
         {GEARS.map((g) => {
           const active = gear === g.value
           return (
@@ -735,14 +765,14 @@ export default function ReviewPoint({
               role="radio"
               aria-checked={active}
               key={g.value}
-              className={'rp-gear' + (active ? ' active' : '')}
+              className={'rp-mode-card' + (active ? ' active' : '')}
               disabled={running || busy !== null}
-              title={g.hint}
               onClick={() => {
                 void changeGear(g.value)
               }}
             >
-              {g.label}
+              <span className="rp-mode-title">{g.title}</span>
+              <span className="rp-mode-desc">{g.desc}</span>
             </button>
           )
         })}
@@ -979,6 +1009,9 @@ export default function ReviewPoint({
           }
           locked={busy !== null || running}
           onOpenSettings={onOpenSettings ?? ((): void => {})}
+          onRepair={(note) => {
+            void repairWithNote(note)
+          }}
         />
       ) : null}
 

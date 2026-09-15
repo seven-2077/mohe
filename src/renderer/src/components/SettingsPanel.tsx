@@ -27,9 +27,14 @@ function msgOf(cause: unknown): string {
 interface SettingsPanelProps {
   /** 当前选中的书;null(未选中/书被删)不渲染 */
   book: BookMeta | null
+  /**
+   * 只渲染某一类档案(char=人物 / world=世界观);缺省 = 两类都渲染。
+   * v0.1.3:左栏「人物」「世界观」是两个独立视图,各自只要自己那一类。
+   */
+  only?: SettingKind
 }
 
-function SettingsPanel({ book }: SettingsPanelProps): React.JSX.Element | null {
+function SettingsPanel({ book, only }: SettingsPanelProps): React.JSX.Element | null {
   const bookId = book?.id ?? null
   const [lists, setLists] = useState<Record<SettingKind, SettingInfo[] | null>>({
     char: null,
@@ -246,7 +251,9 @@ function SettingsPanel({ book }: SettingsPanelProps): React.JSX.Element | null {
             </div>
           ) : null}
           <div className="chapter-list-scroll">
-            {(['char', 'world'] as const).map((kind) => (
+            {(['char', 'world'] as const)
+              .filter((k) => only === undefined || k === only)
+              .map((kind) => (
               <div key={kind} className="setting-group">
                 <div className="setting-group-head">
                   <span className="setting-group-title">

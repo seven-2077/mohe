@@ -62,7 +62,7 @@ function EditorPane({
     if (saveState === 'error') return `保存失败${saveErrorText ? ` · ${saveErrorText}` : ''}`
     if (saveState === 'saved') return `已保存 ${savedAtLabel ?? ''}`
     // idle:区别"刚载入/已同步"与"还有改动未落盘"
-    return dirty ? '未保存改动(等待自动保存)' : '就绪'
+    return dirty ? '● 有未保存改动(停止输入约 1.5 秒自动保存)' : '已自动保存'
   })()
 
   return (
@@ -78,16 +78,16 @@ function EditorPane({
         <div className="editor-toolbar-actions">
           <button
             type="button"
-            className="btn"
+            className={'btn' + (dirty ? ' btn-primary' : '')}
             disabled={loading || saveState === 'saving'}
             onClick={onSaveNow}
-            title="立即保存当前草稿"
+            title="立即保存当前草稿(Ctrl+S;停止输入约 1.5 秒也会自动保存)"
           >
             保存
           </button>
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn"
             disabled={loading}
             onClick={onTogglePreview}
             title={preview ? '返回编辑' : '预览渲染效果'}

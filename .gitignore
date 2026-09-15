@@ -4,10 +4,6 @@ node_modules
 #   dist/ = electron-builder 产物(安装包 / 绿色版 / win-unpacked,pnpm dist / dist:dir)
 dist
 out
-# docs/ = 内部设计文档 / 里程碑实施计划 / 验收清单与决策记录,**不随开源发布**(本地保留):
-docs/*
-!docs/screenshots/
-!docs/release-notes-*.md
 # base/ = 本地手工装出来的打包产物目录(墨河.exe / uninstaller / dll / locales 等),
 # 不是源码也不是构建输入,不该出现在 git status 里:
 base/
@@ -17,6 +13,14 @@ base/
 scripts/.smoke-packaged
 # scripts/smoke-headless.mjs 的默认日志落点(`--log` 可改),同属一次性运行产物:
 scripts/.smoke-headless
+# design/ = 设计工作区(方案页 theme/boot/frames/progress/lines.html、真机截图 shots/、
+# 取证脚本 shot.cjs / shoot-*.mjs、等高线生成器等)。它是**设计过程与取证材料**,不是产品源码,
+# 且含十数 MB 截图 —— 不进版本库(要当文档归档的话另说,见 README/提交说明)。
+design/
+# release-archive/ = 发布归档:历史安装包(0.1.0/0.1.1 各 ~180MB)、公开树源码快照、上传清单。
+# 合计 ~560MB,且与 GitHub Releases 上的产物重复 —— 只做本地存档,绝不进版本库
+# (electron-builder 的 files 白名单只含 out/ 与 resources/,也不会被打进安装包)。
+release-archive/
 .DS_Store
 .eslintcache
 *.log*

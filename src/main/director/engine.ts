@@ -122,6 +122,33 @@ function normalizeSelfCheck(v: unknown): SelfCheckResult | null {
   return { 通过: v['通过'], 问题, 建议 }
 }
 
+/** 返修意见注入时问题条数上限(防长串问题把 prompt 撑爆)。 */
+const MAX_ISSUE_LINES = 8
+/** 单条问题字数上限,超出截断。 */
+const MAX_ISSUE_LEN = 120
+
+/**
+ * 把一次自审结果格式成可注入 write 提示词的「返修意见」文本(带条数/长度 clamp)。
+ * 解析失败(sc===null)时不冒充具体问题,只给通用约束;空问题+空建议时不编造内容。
+ */
+function formatSelfCheckIssues(sc: SelfCheckResult | null): string {
+  if (sc === null) {
+    return '上一稿自审未能解析出结构化问题,请重新严格对照章纲检查事实、节拍齐全度与语言,整体收紧一版。'
+  }
+  const issues = (sc.问题 ?? []).filter((x) => x.trim() !== '').slice(0, MAX_ISSUE_LINES)
+  const lines: string[] = []
+  if (issues.length > 0) {
+    lines.push(`被指出的问题(按严重程度排序,已截断至前 ${MAX_ISSUE_LINES} 条):`)
+    issues.forEach((x, i) => {
+      const clipped = x.length > MAX_ISSUE_LEN ? x.slice(0, MAX_ISSUE_LEN) + '…' : x
+      lines.push(`${i + 1}. ${clipped}`)
+    })
+  }
+  const 建议 = (sc.建议 ?? '').trim()
+  if (建议 !== '') lines.push(`最要紧的修改方向:${建议}`)
+  return lines.join('\n')
+}
+
 /**
  * 导演状态机:实例持有 io(libraryRoot/settingsFile/streamChat/now),不持有内存态,
  * 一切进度以 _plan 侧车为准,故 new Director(同一 io)即可断点续跑。
@@ -193,7 +220,12 @@ export class Director {
   async planNextChapter(bookId: string, sortKey: string): Promise<ChapterPlan> {
     await this.requireBook(bookId)
     this.assertKey(sortKey)
+    // ② 状态机约束:章纲只能在全书规划已批准(plan.json 落盘)之后滚动,杜绝从菜单/规划态直接 next。
+    // 此前各方法仅在用到时读 plan,读不到也只当"空规划"继续,等于状态不约束调用顺序。
     const plan = await readPlan(this.root, bookId)
+    if (plan === null) {
+      throw new Error('全书规划尚未批准(请先完成「规划审阅 → 批准启动」,再滚动章纲)')
+    }
     const 偏好 = await readPreferences(this.root, bookId)
     const 前章末尾 = await this.prevTailOf(bookId, sortKey) // 上一章末 ~600 字;书首章为空
     const 风格 = await this.styleOf(bookId)
@@ -229,7 +261,11 @@ export class Director {
    * 新鲜锁),但持锁后的**读态也移入 try 首行**——readState 抛错(IO/解析)同样落入 finally 的
    * releaseLock,不会遗留「新鲜锁 10 分钟」式的锁泄漏;entry 声明在 try 外供 catch 回退定位。
    */
-  async writeChapter(bookId: string, sortKey: string): Promise<ChapterOutcome> {
+  async writeChapter(
+    bookId: string,
+    sortKey: string,
+    externalRepair?: string
+  ): Promise<ChapterOutcome> {
     await this.requireBook(bookId)
     this.assertKey(sortKey)
     const cp = await readChapterPlan(this.root, bookId, sortKey)
@@ -253,31 +289,24 @@ export class Director {
       // 1) 目标章节定位 + 旧稿兜底快照(绝不静默覆盖未快照的旧稿)
       const chapterId = await this.resolveChapterId(bookId, sortKey, cp)
 
-      // 2) 组装上下文(章纲/偏好尾/风格/前章末/角色与世界观设定)并生成正文
+      // 2) 组装上下文(章纲/偏好尾/风格/前章末/角色与世界观设定)
       const 偏好 = this.prefTail(await readPreferences(this.root, bookId))
       const 风格 = await this.styleOf(bookId)
       const 前章末尾 = await this.prevTailOf(bookId, sortKey)
       const 设定 = (await this.settingsOf(bookId)).text // M2b Task 3:档案注入正文生成(正文不得与档案冲突)
       const writeInput: DirectorInput = { 章纲: cp, 偏好, 风格, 前章末尾, 设定 }
 
-      let 正文 = await this.generateBody(writeInput)
-      let sc = await this.runSelfCheck(cp, 正文)
-      if (sc === null || !sc.通过) {
-        // 3) 自审不过(或自检结果无法解析):自动重写 1 次
-        正文 = await this.generateBody(writeInput)
-        const again = await this.runSelfCheck(cp, 正文)
-        if (again === null) {
-          sc = {
-            通过: false,
-            问题: [...(sc?.问题 ?? ['首次自检结果无法解析']), '重写后自检结果仍无法解析'],
-            建议: ''
-          }
-        } else if (!again.通过) {
-          sc = { ...again, 问题: [...(sc?.问题 ?? ['首次自审未通过']), ...again.问题] }
-        } else {
-          sc = again // 重写后通过
-        }
+      // 外部返修意见(质检卡一致性问题回流):非空时首稿即"带问题修旧稿"——
+      // 已有非空旧稿则一并注入【上一稿正文】,让模型在原稿上修订而非另起炉灶。
+      const repair = (externalRepair ?? '').trim()
+      if (repair !== '') {
+        const existing = (await readChapter(this.root, bookId, chapterId).catch(() => '')).trim()
+        if (existing !== '') writeInput.上一稿 = existing
+        writeInput.返修意见 = repair
       }
+
+      // 3) 生成正文 + 自审(自审不过带问题在原稿上再修一次;见 generateWithSelfCheck)
+      const { 正文, sc } = await this.generateWithSelfCheck(cp, writeInput, repair)
 
       // 4) 落盘(saveChapter 自带 10min 窗口快照,与上方 forceSnapshot 叠加无妨)
       const saved = await saveChapter(this.root, bookId, chapterId, 正文, {
@@ -429,13 +458,24 @@ export class Director {
     normalize: (v: unknown) => T | null,
     label: string
   ): Promise<T> {
+    // 盲重试的根因:前几次重采样用完全相同的 messages,模型不知道上次输出哪里不对。
+    // 第 2、3 次重试时把"上次返回未通过校验"作为一条 user 反馈追加到本轮消息末尾,
+    // 让模型带着上一轮的失败信息重生成,收敛更快(④)。
+    let lastFeedback: string | null = null
     for (let attempt = 1; attempt <= MAX_PARSE_ATTEMPTS; attempt++) {
       // 账本动作 = 阶段人话(label:方向提案/全书规划/备选方案/章纲);每次重采样 = 一次独立 AI 调用
-      const text = await this.chatText(buildDirectorMessages(phase, input), label)
+      const messages = buildDirectorMessages(phase, input)
+      if (lastFeedback !== null) {
+        messages.push({ role: 'user', content: lastFeedback })
+      }
+      const text = await this.chatText(messages, label)
       const parsed = extractJson<unknown>(text)
       if (parsed !== null) {
         const norm = normalize(parsed)
         if (norm !== null) return norm
+        lastFeedback = `你上一次返回的 JSON 未能通过结构校验(缺必需字段或类型不符),请严格按要求的 JSON schema 重新输出一次,不要解释、不要多余文字。`
+      } else {
+        lastFeedback = `你上一次返回的内容不是合法 JSON(可能混入了 markdown 代码块围栏或前后缀文字),请只输出可被 JSON.parse 直接解析的纯 JSON 对象。`
       }
     }
     throw new Error(`AI 输出解析失败:${label}阶段重试 ${MAX_PARSE_ATTEMPTS} 次后仍无法获得合格结果`)
@@ -525,6 +565,36 @@ export class Director {
     ).trim()
     if (text === '') throw new Error('正文生成结果为空,请重试')
     return text
+  }
+
+  /**
+   * 正文生成 + 自审闭环(③ 从 writeChapter 抽出):
+   * 首稿 → 自审(重试≤3);不通过(或无法解析)则把"外部返修意见 + 自审问题"合并,
+   * 带上【上一稿正文】在原稿上针对性修订一次。externalRepair(质检一致性问题)非空时,
+   * 自审重写不得把它丢掉——两类问题并列喂给模型。返回最终正文与自审结论。
+   */
+  private async generateWithSelfCheck(
+    cp: ChapterPlan,
+    writeInput: DirectorInput,
+    externalRepair: string
+  ): Promise<{ 正文: string; sc: SelfCheckResult | null }> {
+    let 正文 = await this.generateBody(writeInput)
+    let sc = await this.runSelfCheck(cp, 正文)
+    if (sc === null || !sc.通过) {
+      const selfIssues = formatSelfCheckIssues(sc)
+      // 外部返修意见(一致性问题)与自审问题并列:先外部、后自审,模型两拨都看得到。
+      const 返修意见 =
+        externalRepair !== '' && selfIssues !== ''
+          ? `【外部检查指出的问题】\n${externalRepair}\n\n【自审指出的问题】\n${selfIssues}`
+          : externalRepair !== ''
+            ? externalRepair
+            : selfIssues
+      正文 = await this.generateBody({ ...writeInput, 返修意见, 上一稿: 正文 })
+      // 省 token:重写后不再第二次自审(最多一次返修,再审一次价值有限却多烧一次调用);
+      // 重写结果直接落盘,首稿问题并入 sc 报告给人看。
+      sc = { 通过: false, 问题: sc?.问题 ?? ['首次自审无法解析'], 建议: sc?.建议 ?? '' }
+    }
+    return { 正文, sc }
   }
 
   /** selfcheck:对照章纲审正文;JSON 无法解析时重采样重试(≤3),仍失败返回 null。 */

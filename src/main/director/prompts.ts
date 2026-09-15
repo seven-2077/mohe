@@ -44,6 +44,10 @@ export interface DirectorInput {
   章纲?: ChapterPlan | null
   /** 本章归档键(仅用于交代章序,不入提示词字段结构) */
   sortKey?: string
+  /** 上一稿正文(仅 write 返修时注入:作为修订底稿,模型在它上面改,不要另起炉灶) */
+  上一稿?: string
+  /** 返修意见:首稿自审/一致性报告/人工反馈汇总成的问题清单;首稿为空不渲染 */
+  返修意见?: string
 }
 
 const NOT_EMPTY = (s: string | undefined): boolean => s !== undefined && s.trim() !== ''
@@ -180,6 +184,20 @@ function settingSection(设定?: string): string | null {
     : null
 }
 
+/** 上一稿正文段(write 返修时注入:以此为底修订)。 */
+function previousDraftSection(上一稿?: string): string | null {
+  return NOT_EMPTY(上一稿)
+    ? `【上一稿正文】(这是你刚写的初稿,作为修订底稿:保留其中正确的部分,只改正文中被指出的问题,不要整章推倒重写;最终输出完整修订后的全章正文)\n${上一稿!.trim()}`
+    : null
+}
+
+/** 返修意见段(write 返修时注入:逐条列出上一稿被指出的问题)。 */
+function revisionNoteSection(返修意见?: string): string | null {
+  return NOT_EMPTY(返修意见)
+    ? `【返修意见】(对照上一稿,逐条改正;下列问题是自审/检查给出的,不得重犯)\n${返修意见!.trim()}`
+    : null
+}
+
 // ---- 各阶段 user 工厂 -------------------------------------------------------
 
 function buildMenuUser(input: DirectorInput): string {
@@ -306,6 +324,11 @@ function buildWriteUser(input: DirectorInput): string {
       `【前文衔接(上一章末尾)】正文从它的最后一句之后接续,人物状态与现场事实不得与它冲突。\n${input.前章末尾!.trim()}`
     )
   }
+  // 返修时:上一稿正文与返修意见相邻,放在写作要求之前(强约束离输出更近,遵守度更高)
+  const draft = previousDraftSection(input.上一稿)
+  if (draft !== null) parts.push(draft)
+  const note = revisionNoteSection(input.返修意见)
+  if (note !== null) parts.push(note)
   parts.push(
     [
       '【写作要求】',
@@ -313,7 +336,8 @@ function buildWriteUser(input: DirectorInput): string {
       '2. 正文 1500-2500 字,尽量贴近章纲「预计字数」;内容密度优先,宁可精炼不留水词;',
       '3. 开头承接前章末尾(开局章则直接开局),结尾落在「章末钩子」上,让读者想翻下一章;',
       '4. 情绪按章纲「情绪」收放;文风与全书既有笔调一脉相承,若书中备有风格档案,以风格档案为准;',
-      '5. 只输出正文本身,仅输出正文:无前言、无标题、无编号、无注释、无「以下是」类语句。'
+      '5. 只输出正文本身,仅输出正文:无前言、无标题、无编号、无注释、无「以下是」类语句;',
+      '6. 若给出【上一稿正文】与【返修意见】,以上一稿为底、逐条修正意见中的问题,保留原稿正确部分,输出完整修订后的全章(不要只输出改动片段)。'
     ].join('\n')
   )
   return parts.join('\n\n')

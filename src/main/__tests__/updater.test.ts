@@ -40,6 +40,7 @@ interface FakePort extends UpdaterPort {
     setFeedURL: { provider: 'github'; owner: string; repo: string }[]
     check: number
     download: number
+    quitAndInstall: number
     listeners: UpdaterPortEvent[]
   }
   /** 手动触发一个事件(模拟 electron-updater 的回调) */
@@ -50,7 +51,7 @@ interface FakePort extends UpdaterPort {
 
 function fakePort(over: Partial<UpdaterPort> = {}): FakePort {
   const listeners = new Map<UpdaterPortEvent, (payload?: unknown) => void>()
-  const calls: FakePort['calls'] = { setFeedURL: [], check: 0, download: 0, listeners: [] }
+  const calls: FakePort['calls'] = { setFeedURL: [], check: 0, download: 0, quitAndInstall: 0, listeners: [] }
   let checkError: unknown = null
   const port: FakePort = {
     autoDownload: true, // 故意给 true:内核必须把它改写成 false
@@ -66,6 +67,9 @@ function fakePort(over: Partial<UpdaterPort> = {}): FakePort {
     downloadUpdate(): Promise<unknown> {
       calls.download += 1
       return Promise.resolve(null)
+    },
+    quitAndInstall(): void {
+      calls.quitAndInstall += 1
     },
     on(event, listener): void {
       calls.listeners.push(event)
@@ -677,6 +681,24 @@ describe('createUpdaterCore:接线与"没发请求"的断言', () => {
     expect(out.ok).toBe(false)
     expect(out.error).toContain('没有可下载的新版本')
     expect(port.calls.download).toBe(0)
+  })
+
+  it('installNow:下载完成后才允许退出安装;未下载完/未启用都中文拒绝且不调 quitAndInstall', async () => {
+    const port = fakePort()
+    const core = createUpdaterCore({ decision: enabledDecision(), appVersion: '0.1.0', port })
+    // 还没下载 → 拒绝
+    const tooSoon = await core.installNow()
+    expect(tooSoon.ok).toBe(false)
+    expect(tooSoon.error).toContain('尚未下载完成')
+    expect(port.calls.quitAndInstall).toBe(0)
+    // 走完 发现→下载→完成
+    port.emit('update-available', { version: '0.2.0' })
+    void core.downloadNow()
+    port.emit('update-downloaded', { version: '0.2.0' })
+    expect(core.status().phase).toBe('downloaded')
+    const ok = await core.installNow()
+    expect(ok.ok).toBe(true)
+    expect(port.calls.quitAndInstall).toBe(1)
   })
 
   it('未启用时 downloadNow 直接中文拒绝(不联网)', async () => {

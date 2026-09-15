@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import DataDirSection from './DataDirSection'
+import UpdateSection from './UpdateSection'
+import MaintenanceSection from './MaintenanceSection'
 import { api } from '../lib/api'
 import type { ProviderSettings, ProviderUpsert, SettingsData } from '../lib/api'
 
@@ -227,6 +229,12 @@ function SettingsModal({ open, onClose }: SettingsModalProps): React.JSX.Element
 
         {/* M4 Task 1 ④:数据目录现状 + 一次性迁移入口(带确认 Modal) */}
         <DataDirSection />
+
+        {/* 软件更新:状态/检查/下载/重启安装(此前后端就绪但无界面入口) */}
+        <UpdateSection />
+
+        {/* 卸载与目录:打开安装/数据目录 + 卸载墨河(仅安装版) */}
+        <MaintenanceSection />
 
         {listError ? (
           <div className="form-error" role="alert">

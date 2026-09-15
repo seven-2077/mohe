@@ -1,6 +1,6 @@
 {
   "name": "mohe",
-  "version": "0.1.2",
+  "version": "0.1.22",
   "description": "墨河 —— 本地优先的 AI 小说写作工作台(书库/设定/导演台/质检/检索/发布)",
   "main": "./out/main/index.js",
   "productName": "墨河",

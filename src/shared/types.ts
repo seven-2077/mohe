@@ -34,7 +34,8 @@ export interface PlanDoc {
   题材: string
   卖点: string[]
   世界观: string
-  人物: { 姓名: string; 定位: string; 性格: string }[]
+  /** 人物档案;家庭关系为可选(可空字符串 = 无家庭关系,生成与一致性检查都不臆造)。 */
+  人物: { 姓名: string; 定位: string; 性格: string; 家庭关系?: string }[]
   卷: { 标题: string; 走向: string; 章数建议: number }[]
 }
 

@@ -151,3 +151,11 @@ export async function downloadUpdateNow(): Promise<UpdateDownloadView> {
   }
   return core.downloadNow()
 }
+
+/** 立刻退出并安装已下载好的新版本(IPC `update:install`;成功即退出进程)。 */
+export async function installUpdateNow(): Promise<{ ok: boolean; error?: string }> {
+  if (core === null) {
+    return { ok: false, error: '自动更新未启用' }
+  }
+  return core.installNow()
+}

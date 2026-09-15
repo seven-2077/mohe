@@ -1,6 +1,8 @@
-import { BrowserWindow, ipcMain } from 'electron'
+import { BrowserWindow, app, ipcMain, shell, dialog } from 'electron'
 import type { WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { dirname } from 'node:path'
 import {
   createBook,
   createChapter,
@@ -10,6 +12,7 @@ import {
   listBooks,
   listChapters,
   listSnapshots,
+  readBook,
   readChapter,
   renameChapter,
   restoreSnapshot,
@@ -74,7 +77,7 @@ import { currentDataDirInfo, migrateDataToNewDir } from './userdataRuntime'
 // M4 Task 1 ⑤(评审 P1):迁移静默期闸门 —— 迁移进行中一切写类 IPC 直接中文拒绝(见 write())
 import { dataMigrationGate } from './migrationGate'
 // M4 Task 4:自动更新 —— 只有本层转发;判定/状态机在 ./updater(纯逻辑,可离线单测)
-import { checkForUpdatesNow, downloadUpdateNow, updaterStatus } from './updaterRuntime'
+import { checkForUpdatesNow, downloadUpdateNow, installUpdateNow, updaterStatus } from './updaterRuntime'
 
 /**
  * 注册渲染层唯一入口(window.api)对应的 IPC handler,
@@ -477,12 +480,16 @@ export function registerIpc(): void {
   ipcMain.handle('director:next', (_e, bookId: string, sortKey: string) =>
     write(() => runDirector(() => directorOf().planNextChapter(bookId, sortKey)))
   )
-  ipcMain.handle('director:write', async (_e, bookId: string, sortKey: string) =>
-    write(async () => {
-      const outcome = await runDirector(() => directorOf().writeChapter(bookId, sortKey))
-      markSearchBookDirty(bookId) // M2b Task 2:引擎正文落盘(不经 chapter:* handler)→ 该书脏
-      autoBackup(bookId) // M2b Task 5:导演写章成功后的节流自动备份(与检索脏标记路径互不影响)
-      autoPublish(bookId) // M3 Task 4:导演写章成功后的节流自动发布(同一触发点,同语义)
+  ipcMain.handle(
+    'director:write',
+    async (_e, bookId: string, sortKey: string, repairNote?: string) =>
+      write(async () => {
+        const outcome = await runDirector(() =>
+          directorOf().writeChapter(bookId, sortKey, repairNote)
+        )
+        markSearchBookDirty(bookId) // M2b Task 2:引擎正文落盘(不经 chapter:* handler)→ 该书脏
+        autoBackup(bookId) // M2b Task 5:导演写章成功后的节流自动备份(与检索脏标记路径互不影响)
+        autoPublish(bookId) // M3 Task 4:导演写章成功后的节流自动发布(同一触发点,同语义)
       return outcome
     })
   )
@@ -548,6 +555,24 @@ export function registerIpc(): void {
         chat,
         audit: { file: DEFAULT_AUDIT_FILE(), provider }
       })
+    })
+  )
+
+  // assistant:chat(bookId, messages):墨小助自由对话 —— 复用 qualityChat 同一默认 provider,
+  // system 上下文(规划/角色/进度)由渲染层拼进 messages[0];chat 为一次性全量返回。
+  ipcMain.handle('assistant:chat', async (_e, _bookId: string, messages: unknown) =>
+    runQuality(async () => {
+      const { chat } = await qualityChatFromSettings(DEFAULT_SETTINGS_FILE())
+      const msgs = Array.isArray(messages) ? messages as { role: string; content: string }[] : []
+      const valid = msgs
+        .filter((m) => m && typeof m.role === 'string' && typeof m.content === 'string')
+        .map((m) => ({
+          role: m.role === 'system' ? 'system' : m.role === 'assistant' ? 'assistant' : 'user',
+          content: m.content
+        })) as { role: 'system' | 'user' | 'assistant'; content: string }[]
+      if (valid.length === 0) throw new Error('消息为空')
+      const text = await chat(valid)
+      return { text }
     })
   )
 
@@ -727,6 +752,55 @@ export function registerIpc(): void {
       })
   )
 
+  // book:pickCover(bookId):弹文件选择器选一张图 → 复制为书目录 cover.png → 返回 dataURL。
+  // book:cover(bookId):读 cover.png → dataURL(无封面 → null)。
+  ipcMain.handle('book:pickCover', async (_e, bookId: string) =>
+    write(async () => {
+      const { canceled, filePaths } = await dialog.showOpenDialog({
+        title: '选择封面图片',
+        filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+      })
+      if (canceled || filePaths.length === 0) return { cover: null }
+      const bookDir = require('node:path').join(DEFAULT_LIBRARY_DIR(), bookId)
+      require('node:fs').mkdirSync(bookDir, { recursive: true })
+      const dest = require('node:path').join(bookDir, 'cover.png')
+      require('node:fs').copyFileSync(filePaths[0], dest)
+      const buf = require('node:fs').readFileSync(dest)
+      return { cover: 'data:image/png;base64,' + buf.toString('base64') }
+    })
+  )
+  ipcMain.handle('book:cover', async (_e, bookId: string) => {
+    const p = require('node:path').join(DEFAULT_LIBRARY_DIR(), bookId, 'cover.png')
+    try {
+      const buf = require('node:fs').readFileSync(p)
+      return { cover: 'data:image/png;base64,' + buf.toString('base64') as string | null }
+    } catch {
+      return { cover: null as string | null }
+    }
+  })
+
+  // publish:exportTxt(bookId):把全书按章节顺序拼成一个 .txt,写到「文档/墨河导出/」。
+  // 纯文本拼接,零 AI;返回 { path }。
+  ipcMain.handle('publish:exportTxt', async (_e, bookId: string) =>
+    write(async () => {
+      const root = DEFAULT_LIBRARY_DIR()
+      const chs = await listChapters(root, bookId)
+      const book = await readBook(root, bookId).catch(() => null)
+      const title = book && book.title ? book.title : '未命名'
+      const parts: string[] = [title, '']
+      for (const c of chs) {
+        const md = await readChapter(root, bookId, c.id).catch(() => '')
+        parts.push(c.title || c.sortKey, '', md.trim(), '', '')
+      }
+      const dir = require('node:path').join(app.getPath('documents'), '墨河导出')
+      require('node:fs').mkdirSync(dir, { recursive: true })
+      const out = require('node:path').join(dir, `${title}.txt`)
+      require('node:fs').writeFileSync(out, parts.join('\n'), 'utf8')
+      try { shell.showItemInFolder(out) } catch { /* 不影响导出结果 */ }
+      return { path: out, chapters: chs.length }
+    })
+  )
+
   // app —— 数据目录(M4 Task 1 ②③;preload 见 api.app):
   // - app:dataDirInfo:当前生效目录 + 旧目录(`AI写作助手`)/新目录(`墨河`)路径 + 决策原因
   //   + 是否可迁移。设置弹窗展示用;每次现取,迁移/手工改动后刷新即得事实。
@@ -737,6 +811,37 @@ export function registerIpc(): void {
   //   **本 handler 是唯一不经 write() 的「会写盘」入口** —— 它正是静默期的持有者(内部 begin/release)。
   ipcMain.handle('app:dataDirInfo', () => currentDataDirInfo())
   ipcMain.handle('app:migrateData', () => migrateDataToNewDir())
+
+  // ---- 应用维护(更新/卸载)信息与动作 ---------------------------------------
+  // maintenanceInfo:安装形态判定。安装版 = isPackaged 且非 portable(portable 无卸载器,不提供卸载入口);
+  // uninstallerPath:electron-builder NSIS 在安装版上把卸载器路径写进进程环境变量 UNINSTALL_PATH。
+  ipcMain.handle('app:maintenanceInfo', () => {
+    const portable = process.env.PORTABLE_EXECUTABLE_FILE !== undefined && process.env.PORTABLE_EXECUTABLE_FILE !== ''
+    return {
+      installed: app.isPackaged && !portable,
+      portable,
+      uninstallerPath: process.env.UNINSTALL_PATH ?? null,
+      installDir: dirname(process.execPath),
+      dataDir: app.getPath('userData')
+    }
+  })
+  // 打开安装目录(选中卸载器;没有卸载器就打开安装目录本身)。
+  ipcMain.handle('app:openInstallDir', () => {
+    const un = process.env.UNINSTALL_PATH
+    if (un && un.trim() !== '') return shell.showItemInFolder(un)
+    return shell.openPath(dirname(process.execPath))
+  })
+  // 在资源管理器里打开数据目录(书库/设置/账本都在这)。
+  ipcMain.handle('app:openDataDir', () => shell.openPath(app.getPath('userData')))
+  // 卸载:拉起 NSIS 卸载器(不加 /S,保留它自己的确认页;deleteAppDataOnUninstall=false 不删数据),
+  // 然后退出本进程 —— 否则卸载器删不掉正在占用的 exe/dll。卸载器自己弹界面,数据目录保留。
+  ipcMain.handle('app:uninstall', () => {
+    const un = process.env.UNINSTALL_PATH
+    if (!un || un.trim() === '') throw new Error('未找到卸载程序(绿色版/开发版不支持应用内卸载)')
+    spawn(un, [], { detached: true, stdio: 'ignore' }).unref()
+    app.quit()
+    return { ok: true }
+  })
 
   // update —— 自动更新(M4 Task 4;preload 见 api.update):
   // - update:status:只读状态(当前版本 / 是否启用及原因 / feed / 阶段 / 上次与下次自动检查时刻)。
@@ -751,6 +856,8 @@ export function registerIpc(): void {
   ipcMain.handle('update:status', () => updaterStatus())
   ipcMain.handle('update:check', () => write(() => checkForUpdatesNow()))
   ipcMain.handle('update:download', () => write(() => downloadUpdateNow()))
+  // update:install:下载完成后立刻退出并安装;成功即退出进程(应用重启后是新版)。
+  ipcMain.handle('update:install', () => write(() => installUpdateNow()))
 
   console.log('[ipc] registered 58 handlers')
 }

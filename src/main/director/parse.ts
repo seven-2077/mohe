@@ -174,7 +174,9 @@ function normalizeCharacters(v: unknown): PlanDoc['人物'] | null {
     if (定位 === null) return null
     const 性格 = requiredText(c.性格)
     if (性格 === null) return null
-    out.push({ 姓名, 定位, 性格 })
+    // 家庭关系为可选字段:缺失/非字符串 → 空串(=无家庭关系,不臆造)。
+    const 家庭关系 = typeof c.家庭关系 === 'string' ? c.家庭关系.trim() : ''
+    out.push({ 姓名, 定位, 性格, 家庭关系 })
   }
   return out
 }

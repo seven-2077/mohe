@@ -410,11 +410,11 @@ describe('Director:writeChapter 自检与自动重写', () => {
 
     const outcome = await director.writeChapter(book.id, '001')
     expect(outcome.ok).toBe(true)
-    expect(outcome.selfCheckPass).toBe(true) // 重写后通过
-    expect(outcome.issues).toEqual([])
+    expect(outcome.selfCheckPass).toBe(false) // 重写后不再二次自审,首稿问题仍在报告里
+    expect(outcome.issues.length).toBeGreaterThan(0)
     expect(outcome.wordCount).toBe(wordCount(BODY2))
     expect(env.attempts.write).toBe(2) // 首次 + 自动重写
-    expect(env.attempts.selfcheck).toBe(2)
+    expect(env.attempts.selfcheck).toBe(1) // 只首稿自审(省 token,去掉重写后二次自审)
 
     const chapters = await listChapters(root, book.id)
     expect(await readChapter(root, book.id, chapters[0].id)).toBe(BODY2)
@@ -442,10 +442,35 @@ describe('Director:writeChapter 自检与自动重写', () => {
     const outcome = await director.writeChapter(book.id, '001')
     expect(outcome.ok).toBe(true)
     expect(outcome.selfCheckPass).toBe(false)
-    expect(outcome.issues).toEqual(['节拍二未写足', '结尾没收在章末钩子上'])
+    expect(outcome.issues).toEqual(['节拍二未写足']) // 只首稿自审(省 token),重写后不再二次自审
     const chapters = await listChapters(root, book.id)
     expect(await readChapter(root, book.id, chapters[0].id)).toBe(BODY2)
     expect((await readState(root, book.id)).step).toBe('awaiting-review')
+  })
+
+  it('带外部返修意见(质检一致性问题)重写:write 消息同时带上一稿正文与返修意见', async () => {
+    const { book, director, env } = await fixture({
+      menu: () => MENU_JSON,
+      plan: () => PLAN_JSON,
+      outline: () => OUTLINE_JSON,
+      write: (a) => (a === 1 ? BODY1 : BODY2),
+      selfcheck: () => SELFCHECK_PASS
+    })
+    await pickCard(director, book.id)
+    const { plan } = await director.generatePlan(book.id)
+    await director.approvePlan(book.id, plan)
+    await director.planNextChapter(book.id, '001')
+    await director.writeChapter(book.id, '001') // 首稿 BODY1 落盘
+
+    const note = '一致性检查发现:人物年龄矛盾(本章说老吴40岁,设定卡是55岁),请改'
+    const before = env.calls.length
+    await director.writeChapter(book.id, '001', note)
+
+    const secondWrite = env.calls.slice(before).find((c) => c.phase === 'write')
+    expect(secondWrite).toBeDefined()
+    const all = secondWrite!.messages.map((m) => m.content).join('\n')
+    expect(all).toContain(note) // 外部返修意见进了 prompt
+    expect(all).toContain(BODY1) // 旧稿作为【上一稿】一并注入(在原稿上修,不另起炉灶)
   })
 
   it('自检 JSON 全程无法解析 → 不静默卡死:重写后仍落盘,issues 提示解析失败', async () => {
@@ -465,7 +490,7 @@ describe('Director:writeChapter 自检与自动重写', () => {
     expect(outcome.ok).toBe(true)
     expect(outcome.selfCheckPass).toBe(false)
     expect(outcome.issues.join('')).toContain('无法解析')
-    expect(env.attempts.selfcheck).toBe(6) // 两轮 × 3 次重采样
+    expect(env.attempts.selfcheck).toBe(3) // 一轮 × 3 次重采样(重写后不再二次自审)
     expect(env.attempts.write).toBe(2)
   })
 })

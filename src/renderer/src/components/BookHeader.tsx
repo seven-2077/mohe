@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 import type { BookMeta } from '../lib/api'
 import type { BookPatch } from '../hooks/useLibrary'
+import { Glyph } from './Glyph'
 
 interface BookHeaderProps {
   /** 当前选中书;null = 书库为空/未选中 */
@@ -42,6 +43,8 @@ function BookHeader({
   const [draftSynopsis, setDraftSynopsis] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** 顶栏「⋯ 更多」下拉开关:收编低频的 发布/备份/风格,只留 搜索/设置 常驻 */
+  const [moreOpen, setMoreOpen] = useState(false)
 
   // 换书(或书被删除/未选中)时退出编辑态,丢弃旧草稿。
   // render 期检测 bookId 变化后调整 state(React「render 期 setState」官方模式;
@@ -53,6 +56,84 @@ function BookHeader({
     setEditing(false)
     setError(null)
   }
+
+  /**
+   * 顶栏右侧动作组:搜索/设置常驻;发布/备份/风格是低频操作,收进「⋯ 更多」下拉。
+   * withBookActions=false(空书态)时不渲染更多菜单。
+   */
+  const rightActions = (withBookActions: boolean): React.JSX.Element => (
+    <>
+      {withBookActions ? (
+        <div className="header-more">
+          <button
+            type="button"
+            className="settings-entry"
+            onClick={() => setMoreOpen((v) => !v)}
+            title="更多:发布 / 备份 / 风格"
+            aria-expanded={moreOpen}
+          >
+            <Glyph name="chevron" size={14} /> 更多
+          </button>
+          {moreOpen ? (
+            <>
+              <div className="header-more-mask" onClick={() => setMoreOpen(false)} />
+              <div className="header-more-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="settings-entry"
+                  onClick={() => {
+                    setMoreOpen(false)
+                    onOpenPublish()
+                  }}
+                >
+                  <Glyph name="arrow" /> 发布
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="settings-entry"
+                  onClick={() => {
+                    setMoreOpen(false)
+                    onOpenBackup()
+                  }}
+                >
+                  <Glyph name="bracket" /> 备份
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="settings-entry"
+                  onClick={() => {
+                    setMoreOpen(false)
+                    onOpenStyle()
+                  }}
+                >
+                  <Glyph name="wave" /> 风格
+                </button>
+              </div>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+      <button
+        type="button"
+        className="settings-entry"
+        onClick={onOpenSearch}
+        title="书库全文检索:检索全部书的章节正文与标题"
+      >
+        <Glyph name="crosshair" /> 搜索
+      </button>
+      <button
+        type="button"
+        className="settings-entry"
+        onClick={onOpenSettings}
+        title="AI 服务商设置(API Key 仅存本机)"
+      >
+        <Glyph name="nodes" /> 设置
+      </button>
+    </>
+  )
 
   const enterEdit = (): void => {
     if (!book) return
@@ -97,22 +178,7 @@ function BookHeader({
       <header className="book-header">
         <span className="book-header-name">墨河</span>
         <span className="book-header-sub">本地书库 · 双击书名可编辑书籍信息</span>
-        <button
-          type="button"
-          className="settings-entry"
-          onClick={onOpenSearch}
-          title="书库全文检索:检索全部书的章节正文与标题"
-        >
-          <span aria-hidden>🔍</span> 搜索
-        </button>
-        <button
-          type="button"
-          className="settings-entry"
-          onClick={onOpenSettings}
-          title="AI 服务商设置(API Key 仅存本机)"
-        >
-          <span aria-hidden>⚙</span> 设置
-        </button>
+        {rightActions(false)}
       </header>
     )
   }
@@ -170,46 +236,7 @@ function BookHeader({
             </div>
           ) : null}
         </form>
-        <button
-          type="button"
-          className="settings-entry"
-          onClick={onOpenPublish}
-          title="一键发布:选择发布档位(不发布/公开/私密)、确认将公开的内容清单后发布或撤销"
-        >
-          <span aria-hidden>🚀</span> 发布
-        </button>
-        <button
-          type="button"
-          className="settings-entry"
-          onClick={onOpenBackup}
-          title="整书备份:导出整本书为 txt(阅读)与 json(结构化),并查看上次备份时间"
-        >
-          <span aria-hidden>💾</span> 备份
-        </button>
-        <button
-          type="button"
-          className="settings-entry"
-          onClick={onOpenStyle}
-          title="风格蒸馏:粘贴作家样本生成风格档案草稿,采纳后覆盖 style.md"
-        >
-          <span aria-hidden>✎</span> 风格
-        </button>
-        <button
-          type="button"
-          className="settings-entry"
-          onClick={onOpenSearch}
-          title="书库全文检索:检索全部书的章节正文与标题"
-        >
-          <span aria-hidden>🔍</span> 搜索
-        </button>
-        <button
-          type="button"
-          className="settings-entry"
-          onClick={onOpenSettings}
-          title="AI 服务商设置(API Key 仅存本机)"
-        >
-          <span aria-hidden>⚙</span> 设置
-        </button>
+        {rightActions(true)}
       </header>
     )
   }
@@ -220,10 +247,19 @@ function BookHeader({
         <div
           className="book-header-main"
           onDoubleClick={enterEdit}
-          title="双击书名或点「编辑」修改书籍信息"
+          title="双击书名或点铅笔图标修改书籍信息"
         >
           <span className="book-header-name">{book.title || '未命名'}</span>
           {book.genre ? <span className="book-header-chip">{book.genre}</span> : null}
+          <button
+            type="button"
+            className="book-header-edit"
+            onClick={enterEdit}
+            title="编辑书名 / 类型 / 梗概"
+            aria-label="编辑书籍信息"
+          >
+            <Glyph name="nib" size={12} />
+          </button>
         </div>
         <div
           className="book-header-synopsis"
@@ -233,54 +269,7 @@ function BookHeader({
           {book.synopsis || '暂无梗概 —— 双击书名或点「编辑」补充书籍信息'}
         </div>
       </div>
-      <button
-        type="button"
-        className="btn btn-mini"
-        onClick={enterEdit}
-        title="编辑书名 / 类型 / 梗概"
-      >
-        编辑
-      </button>
-      <button
-        type="button"
-        className="settings-entry"
-        onClick={onOpenPublish}
-        title="一键发布:选择发布档位(不发布/公开/私密)、确认将公开的内容清单后发布或撤销"
-      >
-        <span aria-hidden>🚀</span> 发布
-      </button>
-      <button
-        type="button"
-        className="settings-entry"
-        onClick={onOpenBackup}
-        title="整书备份:导出整本书为 txt(阅读)与 json(结构化),并查看上次备份时间"
-      >
-        <span aria-hidden>💾</span> 备份
-      </button>
-      <button
-        type="button"
-        className="settings-entry"
-        onClick={onOpenStyle}
-        title="风格蒸馏:粘贴作家样本生成风格档案草稿,采纳后覆盖 style.md"
-      >
-        <span aria-hidden>✎</span> 风格
-      </button>
-      <button
-        type="button"
-        className="settings-entry"
-        onClick={onOpenSearch}
-        title="书库全文检索:检索全部书的章节正文与标题"
-      >
-        <span aria-hidden>🔍</span> 搜索
-      </button>
-      <button
-        type="button"
-        className="settings-entry"
-        onClick={onOpenSettings}
-        title="AI 服务商设置(API Key 仅存本机)"
-      >
-        <span aria-hidden>⚙</span> 设置
-      </button>
+      {rightActions(true)}
     </header>
   )
 }

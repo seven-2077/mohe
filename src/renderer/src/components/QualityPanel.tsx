@@ -46,6 +46,11 @@ export interface QualityPanelProps {
   topNote?: string | null
   /** 外部忙态锁(导演台生成/自动续写/提交反馈期间 true):三操作按钮禁用,防双 AI 调用并发。 */
   locked?: boolean
+  /**
+   * 一致性检查发现问题后,把这些问题作为返修意见回流「带问题重写本章」(ReviewPoint 实现)。
+   * 缺省 = 不显示「基于以上问题重写」主按钮(编辑模式右栏无重写上下文)。
+   */
+  onRepair?: (repairNote: string) => void
 }
 
 /** 错误文案兜底。 */
@@ -118,7 +123,8 @@ export default function QualityPanel({
   onOpenSettings,
   place = 'editor',
   topNote = null,
-  locked = false
+  locked = false,
+  onRepair
 }: QualityPanelProps): React.JSX.Element {
   const [deai, setDeai] = useState<DeaiState>(emptyDeai)
   const [summary, setSummary] = useState<SummaryState>({
@@ -246,6 +252,20 @@ export default function QualityPanel({
       else next.add(level)
       return next
     })
+  }
+
+  /** 把一致性问题列表格式成喂给引擎的返修意见文本(分级列清,带依据)。 */
+  const buildRepairNote = (): string => {
+    const lines: string[] = ['一致性检查发现以下问题,请据此修订本章正文(保留写得好的部分,只改有问题处):']
+    for (const g of groups) {
+      lines.push(`\n【${g.level} ${g.name}】`)
+      g.items.forEach((issue, i) => {
+        lines.push(`${i + 1}. [${issue.类型}] ${issue.说明}`)
+        if (issue.章节依据) lines.push(`   - 章节依据:${issue.章节依据}`)
+        if (issue.设定依据) lines.push(`   - 设定依据:${issue.设定依据}`)
+      })
+    }
+    return lines.join('\n')
   }
 
   return (
@@ -487,6 +507,22 @@ export default function QualityPanel({
             <button type="button" className="btn btn-mini" onClick={onOpenSettings}>
               去设置
             </button>
+          </div>
+        ) : null}
+
+        {/* 上下文感知主下一步:一致性检查出问题后,把「基于以上问题重写本章」做成最高优先级动作。
+            此时它比「继续/下一章」更要紧 —— 低优先级按钮让位,这个黄底主按钮直接引导修问题。 */}
+        {onRepair !== undefined && groups.length > 0 && !consistency.busy && !locked ? (
+          <div className="qp-repair">
+            <button
+              type="button"
+              className="btn btn-primary qp-repair-btn"
+              onClick={() => onRepair(buildRepairNote())}
+              title="把以上分级问题作为返修意见,让 AI 在当前正文基础上重写本章(旧稿自动先存档)"
+            >
+              基于以上 {groups.reduce((n, g) => n + g.items.length, 0)} 个问题重写本章
+            </button>
+            <p className="qp-caption">在当前正文上修订,不是另起炉灶;旧稿会先自动存档</p>
           </div>
         ) : null}
       </div>

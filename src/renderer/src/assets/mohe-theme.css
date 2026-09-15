@@ -630,3 +630,77 @@ textarea::placeholder {
     animation-duration: 0.01s !important;
   }
 }
+
+/* ── 统一工业 glyph(endfield-style recipes §20):描边继承文字色,方形线帽 ────────── */
+.ef-glyph {
+  display: inline-block;
+  flex: none;
+  vertical-align: -2px;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  fill: none;
+  stroke-linejoin: miter;
+  stroke-linecap: square;
+}
+.settings-entry .ef-glyph { color: var(--ef-yellow, #fff44f); }
+.settings-entry:hover .ef-glyph { color: var(--ef-yellow, #fff44f); }
+
+/* 书名旁的小铅笔编辑入口(取代悬浮的「编辑」按钮) */
+.book-header-edit {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 1px;
+  background: transparent;
+  color: var(--ef-ink-3, rgba(215,220,218,.34));
+  cursor: pointer;
+  transition: color .16s ease, border-color .16s ease;
+}
+.book-header-edit:hover { color: var(--ef-yellow, #fff44f); border-color: var(--ef-accent-line, rgba(255,244,79,.28)); }
+
+/* 顶栏「⋯ 更多」下拉(收编低频操作) */
+.header-more { position: relative; display: inline-flex; }
+.header-more-mask { position: fixed; inset: 0; z-index: 40; }
+.header-more-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 41;
+  min-width: 132px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  background: var(--ef-l2, #1a1f24);
+  border: 1px solid var(--ef-accent-line, rgba(255,244,79,.28));
+  border-top: 3px solid var(--ef-yellow, #fff44f);
+  box-shadow: 4px 5px 0 rgba(0,0,0,.55), 6px 7px 0 rgba(255,244,79,.12);
+}
+.header-more-menu .settings-entry { width: 100%; justify-content: flex-start; }
+
+/* 一致性问题回流:上下文感知主下一步 */
+.qp-repair { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
+.qp-repair-btn {
+  background: var(--ef-yellow, #fff44f);
+  color: #090b0d;
+  border: 1px solid rgba(255,244,79,.9);
+  box-shadow: 3px 4px 0 rgba(0,0,0,.55);
+  justify-content: center;
+  font-weight: 600;
+}
+.qp-repair-btn:hover { transform: translate(1px,1px); box-shadow: 2px 3px 0 rgba(0,0,0,.55); }
+
+/* ── 附加:有厚度的透视环带背景(墨河 2026-09) ───────────────────────── */
+.ef-rings{ position:absolute; inset:0; width:100%; height:100%; opacity:.9; }
+.ef-ring-set{ animation:efRingBreathe 5.5s ease-in-out infinite; }
+@keyframes efRingBreathe{ 0%,100%{ opacity:.55; } 50%{ opacity:1; } }
+.ef-ring-flow{ animation:efRingFlow 7s linear infinite; }
+@keyframes efRingFlow{ to{ stroke-dashoffset:-2730; } }
+@media (prefers-reduced-motion: reduce){
+  .ef-ring-set, .ef-ring-flow{ animation:none; }
+}

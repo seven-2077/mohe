@@ -2,19 +2,19 @@
 
 /* ============ 应用主色板(浅色中性主题;整体主题收尾见后续任务) ============ */
 :root {
-  --app-bg: #eef0f3;
-  --app-panel: #f6f7f9;
-  --app-surface: #ffffff;
-  --app-border: #dde1e7;
-  --app-text-1: #1d2433;
-  --app-text-2: #5a6472;
-  --app-text-3: #97a0ad;
-  --app-accent: #4f6ef7;
-  --app-accent-strong: #3a56e0;
-  --app-accent-soft: #e9edff;
-  --app-danger: #c24141;
-  --app-danger-soft: #fbecec;
-  --app-radius: 8px;
+  --app-bg: #0b0d0f;
+  --app-panel: #14191e;
+  --app-surface: #1a2027;
+  --app-border: rgba(255,255,255,.10);
+  --app-text-1: #e8eae6;
+  --app-text-2: #9aa3ad;
+  --app-text-3: #5f6872;
+  --app-accent: #fff44f;
+  --app-accent-strong: #d9cd00;
+  --app-accent-soft: rgba(255,244,79,.12);
+  --app-danger: #ff6b6b;
+  --app-danger-soft: rgba(255,107,107,.14);
+  --app-radius: 1px;
 
   /* 覆盖模板默认的深色底,让脚手架自带组件落到浅色主题 */
   --color-background: var(--app-bg);
@@ -2749,43 +2749,55 @@ body {
   border-radius: 10px;
 }
 
-.rp-gear-seg {
-  display: inline-flex;
-  align-items: center;
+.rp-mode-cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  flex: 1 1 100%;
+}
+
+.rp-mode-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
   border: 1px solid var(--app-border);
-  border-radius: 8px;
-  overflow: hidden;
+  border-radius: 0;
   background: var(--app-surface);
-}
-
-.rp-gear {
-  border: 0;
-  background: transparent;
   color: var(--app-text-2);
-  font-size: 12px;
-  line-height: 1;
-  padding: 7px 12px;
+  padding: 9px 11px;
   cursor: pointer;
-  border-right: 1px solid var(--app-border);
+  box-shadow: 3px 3px 0 rgba(0, 0, 0, 0.18);
+  transition: transform 0.06s ease, box-shadow 0.06s ease;
 }
 
-.rp-gear:last-child {
-  border-right: 0;
+.rp-mode-card:hover:not(:disabled) {
+  transform: translate(1px, 1px);
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.18);
 }
 
-.rp-gear:hover:not(:disabled):not(.active) {
+.rp-mode-card.active {
+  border-color: var(--app-accent);
   background: var(--app-accent-soft);
   color: var(--app-accent-strong);
+  box-shadow: 3px 3px 0 var(--app-accent);
 }
 
-.rp-gear.active {
-  background: var(--app-accent);
-  color: #fff;
-}
-
-.rp-gear:disabled {
+.rp-mode-card:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.rp-mode-title {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.rp-mode-desc {
+  font-size: 11.5px;
+  line-height: 1.4;
+  opacity: 0.85;
 }
 
 .rp-progress {

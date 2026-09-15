@@ -81,6 +81,13 @@ const api = {
       ipcRenderer.invoke('library:update', id, patch),
     delete: (id: string): Promise<void> => ipcRenderer.invoke('library:delete', id)
   },
+  book: {
+    // 封面:pickCover 弹选择图复制为 cover.png 并返回 dataURL;cover 读已有封面(无则 null)
+    pickCover: (bookId: string): Promise<{ cover: string | null }> =>
+      ipcRenderer.invoke('book:pickCover', bookId),
+    cover: (bookId: string): Promise<{ cover: string | null }> =>
+      ipcRenderer.invoke('book:cover', bookId)
+  },
   chapters: {
     list: (bookId: string): Promise<ChapterInfo[]> => ipcRenderer.invoke('chapter:list', bookId),
     create: (bookId: string, title: string): Promise<ChapterInfo> =>
@@ -154,8 +161,10 @@ const api = {
     next: (bookId: string, sortKey: string): Promise<ChapterPlan> =>
       ipcRenderer.invoke('director:next', bookId, sortKey),
     // 按章纲写正文(生成+自审+旧稿快照落盘,一次性返回无流式;每章停在 awaiting-review)
-    write: (bookId: string, sortKey: string): Promise<ChapterOutcome> =>
-      ipcRenderer.invoke('director:write', bookId, sortKey),
+    // 按章纲写正文(生成+自审+旧稿快照落盘,一次性返回无流式;每章停在 awaiting-review)。
+    // repairNote 非空 = 带外部返修意见(质检一致性问题)在旧稿上修订首稿,而非全新写。
+    write: (bookId: string, sortKey: string, repairNote?: string): Promise<ChapterOutcome> =>
+      ipcRenderer.invoke('director:write', bookId, sortKey, repairNote),
     // 总编审阅:裁决/意见追加进偏好.md(后续章纲/正文自动注入),并把该章键记入已审
     review: (bookId: string, sortKey: string, input: ReviewInput): Promise<void> =>
       ipcRenderer.invoke('director:review', bookId, sortKey, input),
@@ -191,6 +200,11 @@ const api = {
     // - consistency:一致性检查分级报告(ok:false 时 error 为中文文案)
     consistency: (bookId: string, sortKey: string): Promise<ConsistencyResult> =>
       ipcRenderer.invoke('quality:consistency', bookId, sortKey)
+  },
+  assistant: {
+    // 墨小助自由对话:messages 含 system(项目上下文)+ user/assistant 历史,一次性返回 AI 回复。
+    chat: (bookId: string, messages: { role: string; content: string }[]): Promise<{ text: string }> =>
+      ipcRenderer.invoke('assistant:chat', bookId, messages)
   },
   search: {
     // 书库全文检索(M2b Task 2):跨书检索当前书库,返回扁平命中(书/章字段随行;片段为纯文本)。
@@ -252,7 +266,18 @@ const api = {
     //   成功 { ok:true, newDir, backupDir, books, settingsBytes },需重启应用完全切换;
     //   失败 { ok:false, error(中文) } —— 旧目录原样保留、部分复制的新目录已回滚删除。
     dataDirInfo: (): Promise<UserDataDirInfo> => ipcRenderer.invoke('app:dataDirInfo'),
-    migrateData: (): Promise<DataMigrationResult> => ipcRenderer.invoke('app:migrateData')
+    migrateData: (): Promise<DataMigrationResult> => ipcRenderer.invoke('app:migrateData'),
+    // 应用维护(更新/卸载):维护信息 + 打开目录 + 拉起卸载器后退出。
+    maintenanceInfo: (): Promise<{
+      installed: boolean
+      portable: boolean
+      uninstallerPath: string | null
+      installDir: string
+      dataDir: string
+    }> => ipcRenderer.invoke('app:maintenanceInfo'),
+    openInstallDir: (): Promise<string | void> => ipcRenderer.invoke('app:openInstallDir'),
+    openDataDir: (): Promise<string> => ipcRenderer.invoke('app:openDataDir'),
+    uninstall: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('app:uninstall')
   },
   update: {
     // 自动更新(M4 Task 4;类型单一来源 shared/types 的 UpdateStatusView/UpdateCheckView/
@@ -266,7 +291,9 @@ const api = {
     // 注:绿色版(portable)不支持自动更新,只对 NSIS 安装版有效。
     status: (): Promise<UpdateStatusView> => ipcRenderer.invoke('update:status'),
     check: (): Promise<UpdateCheckView> => ipcRenderer.invoke('update:check'),
-    download: (): Promise<UpdateDownloadView> => ipcRenderer.invoke('update:download')
+    download: (): Promise<UpdateDownloadView> => ipcRenderer.invoke('update:download'),
+    /** 下载完成后立刻退出并安装(成功即退出进程,重启后是新版)。 */
+    install: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('update:install')
   },
   publish: {
     // 一键发布(M3 Task 4;类型单一来源 shared/types 的 PublishConfigView/PublishPreview/
@@ -292,7 +319,10 @@ const api = {
     exportEpub: (
       bookId: string,
       opts?: { excludeSortKeys?: string[] }
-    ): Promise<PublishEpubResult> => ipcRenderer.invoke('publish:exportEpub', bookId, opts)
+    ): Promise<PublishEpubResult> => ipcRenderer.invoke('publish:exportEpub', bookId, opts),
+    // - exportTxt:全书拼成单个 .txt,写到「文档/墨河导出/」,返回 { path, chapters }
+    exportTxt: (bookId: string): Promise<{ path: string; chapters: number }> =>
+      ipcRenderer.invoke('publish:exportTxt', bookId)
   }
 }
 

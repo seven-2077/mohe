@@ -106,6 +106,28 @@ export default function PlanStage({ bookId, onApproved }: PlanStageProps): React
           )
     )
   }
+  /** 追加一位空白人物(默认家庭关系为空 = 无家庭关系)。 */
+  const addPerson = (): void => {
+    setDrafts((prev) =>
+      prev === null
+        ? prev
+        : prev.map((d, i) =>
+            i === active
+              ? { ...d, 人物: [...d.人物, { 姓名: '', 定位: '', 性格: '', 家庭关系: '' }] }
+              : d
+          )
+    )
+  }
+  /** 删除某位人物(按序号;不动其他人物)。 */
+  const removePerson = (personIndex: number): void => {
+    setDrafts((prev) =>
+      prev === null
+        ? prev
+        : prev.map((d, i) =>
+            i === active ? { ...d, 人物: d.人物.filter((_, pi) => pi !== personIndex) } : d
+          )
+    )
+  }
   /** 卷字段补丁(章数建议为数字字段,走文本再解析,见 approve)。 */
   const patchVol = (volIndex: number, patch: Partial<DirectorPlanDoc['卷'][number]>): void => {
     setDrafts((prev) =>
@@ -264,9 +286,33 @@ export default function PlanStage({ bookId, onApproved }: PlanStageProps): React
 
           {/* 人物 */}
           <section className="plan-card">
-            <div className="plan-card-title">人物 · 共 {activeDoc.人物.length} 位</div>
+            <div className="plan-card-title">
+              人物 · 共 {activeDoc.人物.length} 位
+              <button
+                type="button"
+                className="btn btn-mini"
+                disabled={editingLocked}
+                onClick={addPerson}
+                title="在规划里加一位新人物"
+              >
+                ＋新增人物
+              </button>
+            </div>
             {activeDoc.人物.map((person, personIndex) => (
               <div className="plan-sub-card" key={personIndex}>
+                <div className="plan-sub-card-head">
+                  <span className="plan-sub-card-no">人物 {personIndex + 1}</span>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={`删除人物 ${person.姓名 || personIndex + 1}`}
+                    title="从规划中删除这位人物"
+                    disabled={editingLocked}
+                    onClick={() => removePerson(personIndex)}
+                  >
+                    ✕
+                  </button>
+                </div>
                 <div className="plan-grid2">
                   <div className="plan-field">
                     <label className="form-label">姓名</label>
@@ -295,6 +341,18 @@ export default function PlanStage({ bookId, onApproved }: PlanStageProps): React
                     value={person.性格}
                     disabled={editingLocked}
                     onChange={(event) => patchPerson(personIndex, { 性格: event.target.value })}
+                  />
+                </div>
+                <div className="plan-field">
+                  <label className="form-label">
+                    家庭关系<span className="form-label-optional">可空</span>
+                  </label>
+                  <input
+                    className="form-input"
+                    value={person.家庭关系 ?? ''}
+                    disabled={editingLocked}
+                    placeholder="例如:老吴的徒弟 / 亲生兄妹 / 师徒;留空 = 无家庭关系,写作时不臆造"
+                    onChange={(event) => patchPerson(personIndex, { 家庭关系: event.target.value })}
                   />
                 </div>
               </div>
