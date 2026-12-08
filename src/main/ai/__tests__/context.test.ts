@@ -12,6 +12,10 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { createBook, createChapter, saveChapter } from '../../domain/library';
 import { assembleContext, CONTEXT_BUDGET, PREV_TAIL_CHARS, trimByBudget } from '../context';
 import type { WritingContext } from '../prompts';
+import { createSetting } from '../../domain/settingstore';
+import { appendPreference, saveSummary } from '../../director/planfiles';
+import { buildMessages } from '../prompts';
+
 
 const FULL_SYNOPSIS =
   '民国沪上,法医沈砚之因一桩雨夜悬案结识巡捕房探长陆沉,两人在追查连环案的过程中发现案件与沈砚之失踪多年的父亲有关。';
@@ -214,5 +218,30 @@ describe('assembleContext:集成(临时书库)', () => {
       styleText: '# 风格档案\n\n(留空使用通用文风)\n' // createBook 落盘的默认风格档案
     });
     expect(ctx).toEqual(expected);
+  });
+
+  it('长程记忆注入:存在角色/世界观档案、前章摘要与偏好时自动并入 WritingContext 与系统提示词', async () => {
+    const { root: libRoot, bookId, c2Id } = await makeTwoChapterBook();
+    await createSetting(libRoot, bookId, 'char', '沈砚之', '法医,冷静克制,习惯用左手握解剖刀。');
+    await createSetting(libRoot, bookId, 'world', '巡捕房', '法租界巡捕房,雨夜常有钟楼报时。');
+    await saveSummary(libRoot, bookId, {
+      sortKey: '001',
+      摘要: '沈砚之在雨夜接到神秘来电,发现死者袖口有钟表徽记。',
+      关键变化: ['发现钟表徽记线索'],
+      出场人物: ['沈砚之', '陆沉'],
+      情绪: '冷峻悬疑'
+    });
+    await appendPreference(libRoot, bookId, '多用短句白描,少写心理独白');
+
+    const ctx = await assembleContext(libRoot, bookId, c2Id);
+    expect(ctx.settingsText).toContain('沈砚之');
+    expect(ctx.settingsText).toContain('巡捕房');
+    expect(ctx.recentSummaries).toContain('发现钟表徽记线索');
+    expect(ctx.preferencesText).toContain('多用短句白描');
+
+    const msgs = buildMessages('continue', ctx);
+    expect(msgs[0]!.content).toContain('【书中设定】');
+    expect(msgs[0]!.content).toContain('【前情摘要】');
+    expect(msgs[0]!.content).toContain('【总编偏好】');
   });
 });

@@ -295,20 +295,60 @@ function BiblePanel({ book, kind, title, specs, withRelations, summarize }: Pane
         <p className="empty-tip">还没有{title}档案。点右上「＋ 新增{title}」开始 —— 写作与一致性检查都会以这里的档案为准。</p>
       ) : null}
 
-      <div className="blist">
-        {(items ?? []).map((it) => {
+      <div className="bible-masonry">
+        {(items ?? []).map((it, idx) => {
           const p = parseBody(it.body)
+          const tones = ['tone-cinnabar', 'tone-celadon', 'tone-gold', 'tone-indigo'] as const
+          const tone = tones[idx % tones.length]
+          const tags = [
+            p.fields.定位,
+            p.fields.分类,
+            p.fields.性别,
+            p.fields.年龄 ? `${p.fields.年龄}` : '',
+            p.fields.所属势力,
+            p.fields.影响范围 ? `影响:${p.fields.影响范围}` : ''
+          ].filter((x): x is string => typeof x === 'string' && x.trim() !== '')
+          const details = [
+            p.fields.性格 ? { k: '性格', v: p.fields.性格 } : null,
+            p.fields.身世 ? { k: '身世', v: p.fields.身世 } : null,
+            p.fields.能力 ? { k: '能力', v: p.fields.能力 } : null,
+            p.fields.一句话概述 ? { k: '概述', v: p.fields.一句话概述 } : null,
+            p.fields.详细规则 ? { k: '规则', v: p.fields.详细规则 } : null,
+            p.free.trim() ? { k: '补充', v: p.free.trim() } : null
+          ].filter((x): x is { k: string; v: string } => x !== null)
+          const initial = Array.from(it.name.trim())[0] ?? '档'
+          const tilt = idx % 3 === 1 ? 'offset-mid' : idx % 3 === 2 ? 'offset-low' : 'offset-top'
           return (
-            <div key={it.name} className="brow">
-              <div className="brow-main">
-                <div className="brow-name">{it.name}</div>
-                <div className="brow-sum">{summarize(p.fields, p.hasRel)}</div>
+            <article key={it.name} className={`bible-card ${tone} ${tilt}`}>
+              <div className="bible-card-top">
+                <div className="bible-seal" aria-hidden="true">{initial}</div>
+                <div className="bible-head-meta">
+                  <div className="bible-card-name">{it.name}</div>
+                  <div className="bible-card-sub">{summarize(p.fields, p.hasRel)}</div>
+                </div>
+                <div className="brow-ops">
+                  <button className="btn btn-mini" type="button" disabled={busy} onClick={() => openEdit(it)}>编辑</button>
+                  <button className="btn btn-mini" type="button" disabled={busy} onClick={() => { void remove(it) }}>删除</button>
+                </div>
               </div>
-              <div className="brow-ops">
-                <button className="btn btn-mini" type="button" disabled={busy} onClick={() => openEdit(it)}>编辑</button>
-                <button className="btn btn-mini" type="button" disabled={busy} onClick={() => { void remove(it) }}>删除</button>
-              </div>
-            </div>
+              {tags.length > 0 ? (
+                <div className="bible-tags">
+                  {tags.map((t, ti) => (
+                    <span key={ti} className="bible-tag">{t}</span>
+                  ))}
+                </div>
+              ) : null}
+              {details.length > 0 ? (
+                <div className="bible-details">
+                  {details.map((d) => (
+                    <div key={d.k} className="bible-detail-row">
+                      <span className="bible-detail-k">{d.k}</span>
+                      <span className="bible-detail-v">{d.v}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </article>
           )
         })}
       </div>

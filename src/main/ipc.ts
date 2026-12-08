@@ -42,10 +42,11 @@ import type {
 import { Director } from './director/engine'
 import type { ReviewInput } from './director/engine'
 import type { MenuCard } from './director/parse'
-import type { PlanDoc } from './director/planfiles'
-import { readSummary } from './director/planfiles'
+import type { ChapterPlan, PlanDoc } from './director/planfiles'
+import { readPlan, readPreferences, readSummary } from './director/planfiles'
+import { collectSettingInjection } from './director/settingSection'
 import type { 写作档位 } from './director/planfiles'
-import { readAudit } from './quality/audit' // M2a Task 4:账本读取(audit:list)
+import { readAudit, recordAudit } from './quality/audit' // M2a Task 4:账本读取(audit:list)
 import { qualityChatFromSettings } from './quality/chat' // M2a Task 7:质检 summary/consistency 的 chat 组装(mock:// 分流可单测)
 import { analyze } from './quality/deai' // M2a Task 7:去 AI 味确定性评分(纯函数)
 import { summarizeChapter } from './quality/summary' // M2a Task 7:章节摘要(生成并落盘)
@@ -99,6 +100,8 @@ function write<T>(op: () => Promise<T> | T): Promise<T> {
 
 /** 进行中的 ai:run → AbortController 表:ai:cancel 按 runId abort;run 结束(ai:done)后清理。 */
 const activeAiRuns = new Map<string, AbortController>()
+/** 进行中的导演台 AI 请求(按 bookId 索引):director:cancel 可立刻中止并释放写锁。 */
+const activeDirectorRuns = new Map<string, AbortController>()
 
 // ---------------------------------------------------------------------------
 // M2b Task 2:书库全文检索 —— 新鲜度策略(M3 Task 1 ③ 状态机抽到 search/freshness.ts)
@@ -465,33 +468,70 @@ export function registerIpc(): void {
   // 流式事件,M1.5 不要求);每个 handler 组装新 Director(io = 真实书库根/设置文件/streamChat,
   // mock:// 分流在引擎内部)。错误统一中文:引擎已中文 → 透传,兜底见 runDirector。
   // 其中 proposeMenu 只读(提案不落盘),其余步骤都会写 _plan 侧车或章节正文 → 经 write() 静默期守卫。
+  const withDirectorSignal = async <T>(
+    bookId: string,
+    op: (signal: AbortSignal) => Promise<T>
+  ): Promise<T> => {
+    const prev = activeDirectorRuns.get(bookId)
+    if (prev !== undefined) prev.abort()
+    const ctrl = new AbortController()
+    activeDirectorRuns.set(bookId, ctrl)
+    try {
+      return await op(ctrl.signal)
+    } finally {
+      if (activeDirectorRuns.get(bookId) === ctrl) activeDirectorRuns.delete(bookId)
+    }
+  }
+
+  ipcMain.handle('director:cancel', (_e, bookId: string) => {
+    activeDirectorRuns.get(bookId)?.abort()
+  })
+  ipcMain.handle('director:getMenu', (_e, bookId: string) =>
+    runDirector(() => directorOf().getMenu(bookId))
+  )
+  ipcMain.handle('director:getOutline', (_e, bookId: string, sortKey: string) =>
+    runDirector(() => directorOf().getChapterPlan(bookId, sortKey))
+  )
+  ipcMain.handle('director:saveOutline', (_e, bookId: string, sortKey: string, cp: ChapterPlan) =>
+    write(() => runDirector(() => directorOf().updateChapterPlan(bookId, sortKey, cp)))
+  )
   ipcMain.handle('director:propose', (_e, bookId: string, 输入?: string) =>
-    runDirector(() => directorOf().proposeMenu(bookId, 输入))
+    withDirectorSignal(bookId, (signal) =>
+      runDirector(() => directorOf().proposeMenu(bookId, 输入, signal))
+    )
   )
   ipcMain.handle('director:choose', (_e, bookId: string, 卡: MenuCard) =>
     write(() => runDirector(() => directorOf().chooseMenu(bookId, 卡)))
   )
-  ipcMain.handle('director:plan', (_e, bookId: string) =>
-    write(() => runDirector(() => directorOf().generatePlan(bookId)))
+  ipcMain.handle('director:plan', (_e, bookId: string, opts?: { includeAlt?: boolean }) =>
+    write(() =>
+      withDirectorSignal(bookId, (signal) =>
+        runDirector(() => directorOf().generatePlan(bookId, { includeAlt: opts?.includeAlt, signal }))
+      )
+    )
   )
   ipcMain.handle('director:approve', (_e, bookId: string, doc: PlanDoc) =>
     write(() => runDirector(() => directorOf().approvePlan(bookId, doc)))
   )
   ipcMain.handle('director:next', (_e, bookId: string, sortKey: string) =>
-    write(() => runDirector(() => directorOf().planNextChapter(bookId, sortKey)))
+    write(() =>
+      withDirectorSignal(bookId, (signal) =>
+        runDirector(() => directorOf().planNextChapter(bookId, sortKey, signal))
+      )
+    )
   )
   ipcMain.handle(
     'director:write',
     async (_e, bookId: string, sortKey: string, repairNote?: string) =>
       write(async () => {
-        const outcome = await runDirector(() =>
-          directorOf().writeChapter(bookId, sortKey, repairNote)
+        const outcome = await withDirectorSignal(bookId, (signal) =>
+          runDirector(() => directorOf().writeChapter(bookId, sortKey, repairNote, signal))
         )
-        markSearchBookDirty(bookId) // M2b Task 2:引擎正文落盘(不经 chapter:* handler)→ 该书脏
-        autoBackup(bookId) // M2b Task 5:导演写章成功后的节流自动备份(与检索脏标记路径互不影响)
-        autoPublish(bookId) // M3 Task 4:导演写章成功后的节流自动发布(同一触发点,同语义)
-      return outcome
-    })
+        markSearchBookDirty(bookId)
+        autoBackup(bookId)
+        autoPublish(bookId)
+        return outcome
+      })
   )
   ipcMain.handle('director:review', (_e, bookId: string, sortKey: string, input: ReviewInput) =>
     write(() => runDirector(() => directorOf().review(bookId, sortKey, input)))
@@ -558,12 +598,12 @@ export function registerIpc(): void {
     })
   )
 
-  // assistant:chat(bookId, messages):墨小助自由对话 —— 复用 qualityChat 同一默认 provider,
-  // system 上下文(规划/角色/进度)由渲染层拼进 messages[0];chat 为一次性全量返回。
-  ipcMain.handle('assistant:chat', async (_e, _bookId: string, messages: unknown) =>
+  // assistant:chat(bookId, messages):墨小助自由对话 —— 主进程自动注入真实作品知识包
+  // (全书规划 + 角色/世界观档案 + 最近前章摘要 + 总编偏好),并记入 ai-audit.jsonl 账本。
+  ipcMain.handle('assistant:chat', async (_e, bookId: string, messages: unknown) =>
     runQuality(async () => {
-      const { chat } = await qualityChatFromSettings(DEFAULT_SETTINGS_FILE())
-      const msgs = Array.isArray(messages) ? messages as { role: string; content: string }[] : []
+      const { chat, provider } = await qualityChatFromSettings(DEFAULT_SETTINGS_FILE())
+      const msgs = Array.isArray(messages) ? (messages as { role: string; content: string }[]) : []
       const valid = msgs
         .filter((m) => m && typeof m.role === 'string' && typeof m.content === 'string')
         .map((m) => ({
@@ -571,8 +611,63 @@ export function registerIpc(): void {
           content: m.content
         })) as { role: 'system' | 'user' | 'assistant'; content: string }[]
       if (valid.length === 0) throw new Error('消息为空')
-      const text = await chat(valid)
-      return { text }
+
+      // 服务端自动补全真实作品档案上下文(不再只依赖渲染层的数字统计)
+      if (typeof bookId === 'string' && bookId.trim() !== '') {
+        try {
+          const libDir = DEFAULT_LIBRARY_DIR()
+          const [plan, settingInj, pref, chapters] = await Promise.all([
+            readPlan(libDir, bookId).catch(() => null),
+            collectSettingInjection(libDir, bookId).catch(() => ({ text: '', charNames: [] })),
+            readPreferences(libDir, bookId).catch(() => ''),
+            listChapters(libDir, bookId).catch(() => [])
+          ])
+          const packet: string[] = []
+          if (plan !== null) {
+            const vols = plan.卷.map((v, i) => `${i + 1}.《${v.标题}》:${v.走向}`).join('\n')
+            packet.push(
+              `【全书规划】题材:${plan.题材} | 卖点:${plan.卖点.join('；')}\n世界观:${plan.世界观}` +
+                (vols ? `\n卷走向:\n${vols}` : '')
+            )
+          }
+          if (settingInj.text.trim() !== '') {
+            packet.push(`【角色与世界观档案】\n${settingInj.text.trim()}`)
+          }
+          const recentKeys = chapters.slice(-3).map((c) => c.sortKey)
+          const sumLines: string[] = []
+          for (const k of recentKeys) {
+            const s = await readSummary(libDir, bookId, k).catch(() => null)
+            if (s !== null && s.摘要.trim() !== '') {
+              sumLines.push(`第 ${k} 章:${s.摘要.trim()}`)
+            }
+          }
+          if (sumLines.length > 0) {
+            packet.push(`【近期章节摘要】\n${sumLines.join('\n')}`)
+          }
+          if (pref.trim() !== '') {
+            packet.push(`【总编近期偏好】\n${pref.trim().slice(-600)}`)
+          }
+          if (packet.length > 0) {
+            const extra =
+              '\n\n以下是系统从本书磁盘档案读取的权威资料,回答请严格以此为准:\n' +
+              packet.join('\n\n')
+            if (valid[0]?.role === 'system') {
+              valid[0] = { role: 'system', content: valid[0].content + extra }
+            } else {
+              valid.unshift({ role: 'system', content: extra.trim() })
+            }
+          }
+        } catch {
+          /* 档案读取失败不阻断正常对话 */
+        }
+      }
+
+      const res = await recordAudit(
+        DEFAULT_AUDIT_FILE(),
+        { 场景: 'assistant', 动作: '自由对话', provider },
+        async () => ({ text: await chat(valid) })
+      )
+      return { text: res.text }
     })
   )
 

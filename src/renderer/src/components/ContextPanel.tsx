@@ -27,49 +27,31 @@ const ACTION_LABELS: Record<AiActionName, string> = {
 }
 
 interface ContextPanelProps {
-  /** 当前书(决定风格档案卡内容);null = 未打开书/书库为空 */
   book: BookMeta | null
-  /** 当前选中章;null = 未选择章节(此时不展示章节状态与快照) */
   chapter: ChapterInfo | null
-  /** 编辑器当前最新正文(App 的 draft;质检【去 AI 味检测】按此整章文本实时计算) */
   chapterText: string
   snapshots: SnapshotInfo[] | null
-  /** 快照列表最近一次加载失败(null 快照 ≠ 暂无快照) */
   snapshotsFailed: boolean
   onRestoreSnapshot: (name: string) => Promise<boolean>
-  // ---- AI 写作(Task 8)----
-  /** 编辑器当前选区(有文本选中时非 null;供默认动作与可用性) */
   aiSel: AiRange | null
-  /** AI 草稿缓冲状态机(useLibrary 持有,此处只读渲染) */
   aiDraft: AiDraftState
-  /** AI 区一次性操作错误(红字,下次动作清除) */
   aiOpError: string | null
-  /** 发起生成(动作 + 说明);Promise<void> */
   onRunAi: (action: AiActionName, instruction: string) => Promise<void>
-  /** 停止在途生成(→ cancel) */
   onStopAi: () => void
-  /** 中断半成品「保留为草稿」 */
   onKeepPartialAi: () => void
-  /** 采纳(返回是否成功;失败原因经 aiOpError 回显) */
   onAdoptAi: () => Promise<boolean>
-  /** 放弃本次结果 */
   onDiscardAi: () => void
-  /** 打开 AI 服务商设置弹窗(未配置时引导) */
   onOpenSettings: () => void
+  /** 可选:只展示右栏某一分栏(收口信息密度,默认 all 兼容旧用法) */
+  section?: 'all' | 'ai' | 'quality' | 'snapshots'
+  /** 可选:打开风格蒸馏弹窗 */
+  onOpenStyleDistill?: () => void
 }
 
-/** 错误文案是否属于「未配置服务商」类(引导去设置) */
 function isConfigHint(text: string | null): boolean {
   return text !== null && (text.includes('服务商') || text.includes('API Key'))
 }
 
-/**
- * 右栏 320px 上下文面板:
- * ① 风格档案卡(占位:「风格档案 · M2 开放」;引用 meta.styleNote,为空则提示通用文风)
- * ② 当前章节卡(标题/字数/最近保存时间;内含章节快照与恢复)
- * ②½ 质检卡(M2a Task 7:QualityPanel —— 去 AI 味检测/章节摘要/一致性检查;当前章选中时可用)
- * ③ AI 写作卡(Task 8 启用):动作四选 + 说明输入 + 生成/停止 → 流式预览 → 采纳/放弃。
- */
 function ContextPanel({
   book,
   chapter,
@@ -85,13 +67,10 @@ function ContextPanel({
   onKeepPartialAi,
   onAdoptAi,
   onDiscardAi,
-  onOpenSettings
+  onOpenSettings,
+  section = 'all',
+  onOpenStyleDistill
 }: ContextPanelProps): React.JSX.Element {
-  /**
-   * 用户手动点过的动作(null = 尚未手动选择)。展示用「有效动作」:
-   * picked 优先;未手动选择时按选区取默认(有选中 → 局部重写,否则续写)。
-   * 换章时外层以 key={chapter.id} 重挂本节,全部本地状态(含说明输入)随之复位。
-   */
   const [picked, setPicked] = useState<AiActionName | null>(null)
   const [instruction, setInstruction] = useState('')
   const [adoptBusy, setAdoptBusy] = useState(false)
@@ -101,7 +80,6 @@ function ContextPanel({
   const hasSel = aiSel !== null
   const effectiveAction: AiActionName = picked ?? (hasSel ? 'rewrite' : 'continue')
 
-  // 流式输出自动滚到底部
   useEffect(() => {
     if (running && resultRef.current !== null) {
       resultRef.current.scrollTop = resultRef.current.scrollHeight
@@ -110,9 +88,9 @@ function ContextPanel({
 
   if (!book) {
     return (
-      <div className="pane-empty">
-        <div className="pane-empty-title">上下文面板</div>
-        <div className="pane-empty-sub">打开一本书后,此处展示风格档案、章节状态与 AI 动作。</div>
+      <div className="rpanel">
+        <div className="rhead">上下文面板</div>
+        <div className="context-card-hint">打开一本书后，此处展示 AI 写作、质检与快照。</div>
       </div>
     )
   }
@@ -144,8 +122,10 @@ function ContextPanel({
   }
 
   const showResultZone = aiDraft.phase !== 'idle' || aiOpError !== null
+  const showAi = section === 'all' || section === 'ai'
+  const showQuality = section === 'all' || section === 'quality'
+  const showSnapshots = section === 'all' || section === 'snapshots'
 
-  /** AI 草稿正文(结果/流式)只读滚动区 */
   const draftScroll = (
     <div className="ai-result-scroll" ref={resultRef}>
       <pre className="ai-result-text">{aiDraft.buffer || ' '}</pre>
@@ -153,49 +133,226 @@ function ContextPanel({
   )
 
   return (
-    <div className="context-pane-body">
-      <div className="context-cards">
-        {/* ① 风格档案 */}
-        <section className="context-card">
-          <header className="context-card-head">
-            <span className="context-card-title">风格档案</span>
-            <span className="context-card-tag">M2</span>
-          </header>
-          <div className="context-card-body">
-            <div className="style-state">风格档案 · M2 开放</div>
-            {styleNote ? (
-              <blockquote className="style-note-quote">{styleNote}</blockquote>
-            ) : (
-              <div className="context-card-hint">暂无风格参考,使用通用文风</div>
-            )}
-          </div>
-        </section>
+    <div className="context-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {/* AI 写作 + 风格档案入口 */}
+      {showAi ? (
+        <>
+          <section className="context-card">
+            <header className="context-card-head">
+              <span className="context-card-title">AI 写作</span>
+              <span className="context-card-tag">已接入设定与前情</span>
+            </header>
+            <div className="context-card-body" key={chapter?.id ?? 'no-chapter'}>
+              {!selected ? (
+                <div className="context-card-hint">
+                  先在「章节」中选中一章，即可执行续写、扩写、润色或局部重写。
+                </div>
+              ) : (
+                <>
+                  <div className="ai-actions">
+                    {ACTION_ORDER.map((a) => {
+                      const isRewrite = a === 'rewrite'
+                      const disabled = running || adoptBusy || (isRewrite && !hasSel)
+                      const disabledTitle = isRewrite && !hasSel ? '先在正文中选中片段' : ''
+                      return (
+                        <button
+                          key={a}
+                          type="button"
+                          title={disabledTitle}
+                          className={'ai-action-btn' + (effectiveAction === a ? ' active' : '')}
+                          disabled={disabled}
+                          onClick={() => pickAction(a)}
+                        >
+                          {ACTION_LABELS[a]}
+                        </button>
+                      )
+                    })}
+                  </div>
 
-        {/* ② 当前章节 */}
+                  {hasSel ? (
+                    <div className="ai-sel-hint" style={{ fontSize: 11.5, color: 'var(--accent)', marginBottom: 8 }}>
+                      已选中 {fmtCount(countWords(aiSel.text))} 字 · 扩写 / 局部重写将作用于选区
+                    </div>
+                  ) : null}
+
+                  <textarea
+                    className="ai-instruction"
+                    style={{ width: '100%', resize: 'vertical', marginBottom: 8 }}
+                    rows={2}
+                    placeholder="补充具体写法或情绪要求（可留空）"
+                    value={instruction}
+                    disabled={running || adoptBusy}
+                    onChange={(event) => setInstruction(event.target.value)}
+                  />
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    {running ? (
+                      <button type="button" className="btn btn-danger" style={{ flex: 1 }} onClick={onStopAi}>
+                        停止生成
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ flex: 1 }}
+                        disabled={!canGenerate}
+                        onClick={handleGenerate}
+                      >
+                        开始{ACTION_LABELS[effectiveAction]}
+                      </button>
+                    )}
+                    {running ? <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>正在{runningLabel}…</span> : null}
+                  </div>
+
+                  {showResultZone ? (
+                    <div className="ai-result" style={{ marginTop: 10 }}>
+                      {aiDraft.phase === 'running' ? (
+                        <>
+                          <div style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>
+                            流式预览中（采纳后才写入正文）
+                          </div>
+                          {draftScroll}
+                        </>
+                      ) : null}
+
+                      {aiDraft.phase === 'ready' ? (
+                        <>
+                          <div style={{ fontSize: 11.5, color: 'var(--ink-2)' }}>
+                            {aiDraft.note !== null ? aiDraft.note : '生成完成，审阅后可采纳到正文'}
+                          </div>
+                          {draftScroll}
+                          <div style={{ display: 'flex', gap: 8 }}>
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              style={{ flex: 1 }}
+                              disabled={adoptBusy}
+                              onClick={() => void handleAdopt()}
+                            >
+                              {adoptBusy ? '正在采纳…' : '采纳到正文'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={adoptBusy}
+                              onClick={onDiscardAi}
+                            >
+                              放弃
+                            </button>
+                          </div>
+                        </>
+                      ) : null}
+
+                      {aiDraft.phase === 'failed' ? (
+                        <>
+                          <div style={{ fontSize: 12, color: 'var(--danger)', marginBottom: 6 }} role="alert">
+                            {aiDraft.error}
+                          </div>
+                          {aiDraft.buffer.trim() !== '' ? (
+                            <>
+                              <div style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>
+                                生成中断，已保留已输出片段：
+                              </div>
+                              {draftScroll}
+                              <div style={{ display: 'flex', gap: 8 }}>
+                                <button type="button" className="btn" style={{ flex: 1 }} onClick={onKeepPartialAi}>
+                                  保留草稿
+                                </button>
+                                <button type="button" className="btn" onClick={onDiscardAi}>
+                                  丢弃
+                                </button>
+                              </div>
+                            </>
+                          ) : null}
+                          {isConfigHint(aiDraft.error) ? (
+                            <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+                              <span>请先配置 AI 服务商</span>
+                              <button type="button" className="btn btn-mini" onClick={onOpenSettings}>
+                                去设置
+                              </button>
+                            </div>
+                          ) : null}
+                        </>
+                      ) : null}
+
+                      {aiOpError !== null ? (
+                        <div style={{ fontSize: 12, color: 'var(--danger)', marginTop: 6 }} role="alert">
+                          {aiOpError}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </>
+              )}
+            </div>
+          </section>
+
+          <section className="context-card">
+            <header className="context-card-head">
+              <span className="context-card-title">文风与记忆</span>
+              {onOpenStyleDistill ? (
+                <button type="button" className="btn btn-mini" onClick={onOpenStyleDistill}>
+                  风格蒸馏
+                </button>
+              ) : null}
+            </header>
+            <div className="context-card-body">
+              {styleNote ? (
+                <div style={{ fontSize: 12.5, color: 'var(--ink-2)', lineHeight: 1.6 }}>{styleNote}</div>
+              ) : (
+                <div className="context-card-hint">
+                  写作时已自动注入本书角色/世界观档案、前章摘要与 style.md 风格档案。
+                </div>
+              )}
+            </div>
+          </section>
+        </>
+      ) : null}
+
+      {/* 写后质量层 */}
+      {showQuality ? (
+        selected ? (
+          <QualityPanel
+            key={chapter.id}
+            bookId={book.id}
+            sortKey={chapter.sortKey}
+            getText={() => chapterText}
+            onOpenSettings={onOpenSettings}
+          />
+        ) : (
+          <section className="context-card">
+            <header className="context-card-head">
+              <span className="context-card-title">质检</span>
+            </header>
+            <div className="context-card-hint">选中章节后，可进行去 AI 味评分、章节摘要与设定一致性检查。</div>
+          </section>
+        )
+      ) : null}
+
+      {/* 当前章节信息与历史快照 */}
+      {showSnapshots ? (
         <section className="context-card">
           <header className="context-card-head">
-            <span className="context-card-title">当前章节</span>
+            <span className="context-card-title">章节快照</span>
           </header>
           <div className="context-card-body">
             {selected ? (
               <>
-                <dl className="chapter-state-rows">
-                  <div className="cs-row">
-                    <dt>标题</dt>
-                    <dd title={`${chapter.sortKey} ${chapter.title}`}>
-                      {chapter.sortKey} {chapter.title}
-                    </dd>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12.5 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--ink-3)' }}>当前章</span>
+                    <span style={{ color: 'var(--ink)' }}>{chapter.sortKey} {chapter.title}</span>
                   </div>
-                  <div className="cs-row">
-                    <dt>字数</dt>
-                    <dd>{fmtCount(chapter.wordCount)}</dd>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--ink-3)' }}>已落盘字数</span>
+                    <span style={{ fontFamily: 'var(--mono)' }}>{fmtCount(chapter.wordCount)}</span>
                   </div>
-                  <div className="cs-row">
-                    <dt>最近保存时间</dt>
-                    <dd>{fmtStamp(chapter.updatedAt)}</dd>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--ink-3)' }}>最近保存</span>
+                    <span style={{ fontFamily: 'var(--mono)' }}>{fmtStamp(chapter.updatedAt)}</span>
                   </div>
-                </dl>
-                <div className="context-card-divider">章节快照</div>
+                </div>
+                <div className="context-card-divider">历史回滚点</div>
                 <SnapshotPanel
                   snapshots={snapshots}
                   failed={snapshotsFailed}
@@ -204,187 +361,11 @@ function ContextPanel({
                 />
               </>
             ) : (
-              <>
-                <div className="context-card-hint">
-                  未选择章节。选中章节后,此处显示标题、字数、最近保存时间与历史快照。
-                </div>
-              </>
+              <div className="context-card-hint">选中章节后可查看历史快照并一键回滚。</div>
             )}
           </div>
         </section>
-
-        {/* ②½ 质检(M2a Task 7):编辑模式、当前章选中时可用 —— 去 AI 味检测 / 章节摘要 / 一致性检查。
-            key=章节 id:换章即整体重挂,deai/一致性旧结论与摘要态随之复位;
-            getText 点击时取值 → 检测按编辑器最新正文(未保存改动在内) */}
-        {selected ? (
-          <QualityPanel
-            key={chapter.id}
-            bookId={book.id}
-            sortKey={chapter.sortKey}
-            getText={() => chapterText}
-            onOpenSettings={onOpenSettings}
-          />
-        ) : null}
-
-        {/* ③ AI 写作 */}
-        <section className="context-card">
-          <header className="context-card-head">
-            <span className="context-card-title">AI 写作</span>
-            <span className="context-card-tag">M1</span>
-          </header>
-          <div className="context-card-body" key={chapter?.id ?? 'no-chapter'}>
-            {!selected ? (
-              <div className="context-card-hint">
-                选中章节后,可对当前章执行续写 / 扩写 / 润色 / 局部重写。
-              </div>
-            ) : (
-              <>
-                {/* 动作四选 */}
-                <div className="ai-actions">
-                  {ACTION_ORDER.map((a) => {
-                    const isRewrite = a === 'rewrite'
-                    const disabled = running || adoptBusy || (isRewrite && !hasSel)
-                    const disabledTitle = isRewrite && !hasSel ? '先选中文本' : ''
-                    return (
-                      <span key={a} className="ai-action" title={disabledTitle}>
-                        <button
-                          type="button"
-                          className={
-                            'ai-action-btn' + (effectiveAction === a ? ' ai-action-btn-sel' : '')
-                          }
-                          disabled={disabled}
-                          onClick={() => pickAction(a)}
-                        >
-                          {ACTION_LABELS[a]}
-                        </button>
-                      </span>
-                    )
-                  })}
-                </div>
-
-                {hasSel ? (
-                  <div className="ai-sel-hint">
-                    已选中 {fmtCount(countWords(aiSel.text))} 字 · 扩写 / 局部重写将作用于选中片段
-                  </div>
-                ) : null}
-
-                {/* 说明输入 */}
-                <textarea
-                  className="ai-instr"
-                  rows={2}
-                  placeholder="补充你的要求,可留空"
-                  value={instruction}
-                  disabled={running || adoptBusy}
-                  onChange={(event) => setInstruction(event.target.value)}
-                />
-
-                {/* 生成 / 停止 */}
-                <div className="ai-run-row">
-                  {running ? (
-                    <button type="button" className="btn ai-stop-btn" onClick={onStopAi}>
-                      停止
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn btn-primary ai-run-btn"
-                      disabled={!canGenerate}
-                      onClick={handleGenerate}
-                    >
-                      生成
-                    </button>
-                  )}
-                  {running ? <span className="ai-running-text">正在{runningLabel}…</span> : null}
-                </div>
-
-                {/* 结果区:运行中流式 / 完成后采纳·放弃 / 失败红字 */}
-                {showResultZone ? (
-                  <div className="ai-result">
-                    {aiDraft.phase === 'running' ? (
-                      <>
-                        <div className="ai-result-head">
-                          正在{runningLabel} — 结果将显示于此,完成后需人工采纳或放弃;
-                          生成期间仍可编辑正文
-                        </div>
-                        {draftScroll}
-                      </>
-                    ) : null}
-
-                    {aiDraft.phase === 'ready' ? (
-                      <>
-                        <div className="ai-result-head">
-                          {aiDraft.note !== null ? (
-                            <span className="ai-note">{aiDraft.note}</span>
-                          ) : (
-                            '生成完成 — 预览如下,采纳后写回本章正文'
-                          )}
-                        </div>
-                        {draftScroll}
-                        <div className="ai-adopt-actions">
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            disabled={adoptBusy}
-                            onClick={() => void handleAdopt()}
-                          >
-                            {adoptBusy ? '正在采纳…' : '采纳到正文'}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn"
-                            disabled={adoptBusy}
-                            onClick={onDiscardAi}
-                          >
-                            放弃
-                          </button>
-                        </div>
-                      </>
-                    ) : null}
-
-                    {aiDraft.phase === 'failed' ? (
-                      <>
-                        <div className="ai-err" role="alert">
-                          {aiDraft.error}
-                        </div>
-                        {aiDraft.buffer.trim() !== '' ? (
-                          <>
-                            <div className="ai-interrupt">
-                              生成中断,已保留以上已生成的部分。是否保留为草稿?
-                            </div>
-                            {draftScroll}
-                            <div className="ai-adopt-actions">
-                              <button type="button" className="btn" onClick={onKeepPartialAi}>
-                                保留为草稿
-                              </button>
-                              <button type="button" className="btn" onClick={onDiscardAi}>
-                                丢弃
-                              </button>
-                            </div>
-                          </>
-                        ) : null}
-                        {isConfigHint(aiDraft.error) ? (
-                          <div className="ai-settings-hint">
-                            请先配置 AI 服务商后再试。
-                            <button type="button" className="btn btn-mini" onClick={onOpenSettings}>
-                              去设置
-                            </button>
-                          </div>
-                        ) : null}
-                      </>
-                    ) : null}
-
-                    {aiOpError !== null ? (
-                      <div className="ai-err" role="alert">
-                        {aiOpError}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </>
-            )}
-          </div>
-        </section>
-      </div>
+      ) : null}
     </div>
   )
 }

@@ -6,7 +6,8 @@
 //
 // 设计说明:
 // - system 与动作无关,只依赖作品上下文(共用同一构建函数 buildSystem):
-//   角色定位 / 作品背景(书名·题材·全书梗概)/ 风格档案(styleText 非空才出现)/ 反 AI 腔简则 / 事实保真 / 输出纪律。
+//   角色定位 / 作品背景(书名·题材·全书梗概)/ 书中设定(角色与世界观)/ 前情摘要 / 总编偏好 /
+//   风格档案(styleText 非空才出现)/ 反 AI 腔简则 / 事实保真 / 输出纪律。
 //   约定:styleText 为空字符串时,system 中不出现「风格档案」字样,便于测试按有无分支断言。
 // - user 按动作区分(buildUser 内 switch,穷尽 AiAction;未来新增动作漏分支会编译报错):
 //   continue=从本章已写全文末尾续写约 500-900 字并留章尾钩子;expand=扩写选中片段(无 selection 则整章);
@@ -36,9 +37,15 @@ export interface WritingContext {
   selection?: string;
   /** 用户附加说明(可选),并入 user 消息末尾 */
   instruction?: string;
+  /** 本书角色与世界观设定档案(角色/*.md、世界观/*.md);未登记时省略 */
+  settingsText?: string;
+  /** 最近前章结构化摘要(_plan/摘要/*.json);无摘要时省略 */
+  recentSummaries?: string;
+  /** 总编偏好记录(_plan/偏好.md 末尾);为空时省略 */
+  preferencesText?: string;
 }
 
-const NOT_EMPTY = (s: string): boolean => s.trim() !== '';
+const NOT_EMPTY = (s: string | undefined): boolean => s !== undefined && s.trim() !== '';
 
 /** 「《书名》·《章节名》」式章节头;两者皆空时回退为「当前章节」。 */
 function chapterHeader(ctx: WritingContext): string {
@@ -47,8 +54,8 @@ function chapterHeader(ctx: WritingContext): string {
 }
 
 /**
- * system 提示词:角色定位、作品背景(书名/题材/梗概)、风格档案(有才出现)、
- * 反 AI 腔简则、事实保真、输出纪律。
+ * system 提示词:角色定位、作品背景(书名/题材/梗概)、书中设定、前情摘要、总编偏好、
+ * 风格档案(有才出现)、反 AI 腔简则、事实保真、输出纪律。
  */
 function buildSystem(ctx: WritingContext): string {
   const parts: string[] = [];
@@ -65,6 +72,39 @@ function buildSystem(ctx: WritingContext): string {
   if (NOT_EMPTY(ctx.genre)) background.push(`题材:${ctx.genre.trim()}`);
   if (NOT_EMPTY(ctx.synopsis)) background.push(`全书梗概:${ctx.synopsis.trim()}`);
   if (background.length > 0) parts.push(`【作品背景】\n${background.join('\n')}`);
+
+  if (NOT_EMPTY(ctx.settingsText)) {
+    parts.push(
+      [
+        '【书中设定】',
+        '以下为本书已登记的角色与世界观权威档案,人物称呼、性格、能力与世界规则必须严格遵守,不得冲突:',
+        '',
+        ctx.settingsText!.trim()
+      ].join('\n')
+    );
+  }
+
+  if (NOT_EMPTY(ctx.recentSummaries)) {
+    parts.push(
+      [
+        '【前情摘要】',
+        '以下为前几章已发生的关键剧情与出场人物,写作时须保持时间线与因果连贯:',
+        '',
+        ctx.recentSummaries!.trim()
+      ].join('\n')
+    );
+  }
+
+  if (NOT_EMPTY(ctx.preferencesText)) {
+    parts.push(
+      [
+        '【总编偏好】',
+        '以下为作者近期沉淀的写作偏好与审阅要求,请一并落实:',
+        '',
+        ctx.preferencesText!.trim()
+      ].join('\n')
+    );
+  }
 
   // 风格档案分支:styleText 为空时整段不出现(约定:空时全文不含「风格档案」字样)。
   if (NOT_EMPTY(ctx.styleText)) {

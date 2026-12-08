@@ -151,9 +151,19 @@ const api = {
     // 圈定方向卡(落盘 _plan/menu.json,state.step=menu;generatePlan 的锚点)
     choose: (bookId: string, 卡: MenuCard): Promise<void> =>
       ipcRenderer.invoke('director:choose', bookId, 卡),
-    // 全书规划(主方案 + 尽力备选;成功后 state.step=plan-review,等总编批准)
-    plan: (bookId: string): Promise<{ plan: PlanDoc; 候选: PlanDoc[] }> =>
-      ipcRenderer.invoke('director:plan', bookId),
+    // 取消当前书进行中的导演台 AI 请求
+    cancel: (bookId: string): Promise<void> => ipcRenderer.invoke('director:cancel', bookId),
+    // 读取已选方向卡(无则 null)
+    getMenu: (bookId: string): Promise<MenuCard | null> =>
+      ipcRenderer.invoke('director:getMenu', bookId),
+    // 读取/保存已落盘章纲(断点恢复与作者手改)
+    getOutline: (bookId: string, sortKey: string): Promise<ChapterPlan | null> =>
+      ipcRenderer.invoke('director:getOutline', bookId, sortKey),
+    saveOutline: (bookId: string, sortKey: string, cp: ChapterPlan): Promise<ChapterPlan> =>
+      ipcRenderer.invoke('director:saveOutline', bookId, sortKey, cp),
+    // 全书规划(支持 includeAlt 控制是否附带备选;成功后 state.step=plan-review)
+    plan: (bookId: string, opts?: { includeAlt?: boolean }): Promise<{ plan: PlanDoc; 候选: PlanDoc[] }> =>
+      ipcRenderer.invoke('director:plan', bookId, opts),
     // 批准规划(写 plan.json + step=approved;方向性人工裁决才落批准态)
     approve: (bookId: string, doc: PlanDoc): Promise<void> =>
       ipcRenderer.invoke('director:approve', bookId, doc),

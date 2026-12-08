@@ -319,6 +319,11 @@ function buildWriteUser(input: DirectorInput): string {
   if (style !== null) parts.push(style)
   const setting = settingSection(input.设定)
   if (setting !== null) parts.push(setting)
+  if (NOT_EMPTY(input.前章摘要)) {
+    parts.push(
+      `【前情摘要】(前几章已发生的关键剧情与出场人物,写作须保持时间线与因果连贯)\n${input.前章摘要!.trim()}`
+    )
+  }
   if (NOT_EMPTY(input.前章末尾)) {
     parts.push(
       `【前文衔接(上一章末尾)】正文从它的最后一句之后接续,人物状态与现场事实不得与它冲突。\n${input.前章末尾!.trim()}`

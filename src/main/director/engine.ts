@@ -48,6 +48,7 @@ import {
   readPlan,
   readPreferences,
   readState,
+  readSummary,
   saveChapterPlan,
   saveMenu,
   savePlan,
@@ -63,6 +64,14 @@ import { buildDirectorMessages, type DirectorInput, type DirectorPhase } from '.
 import { isMockUrl, mockStream } from '../ai/mock' // Task 5:mock:// 分流(内置导演 canned,零网络)
 import type { ChatMsg, StreamOpts, streamChat, StreamResult } from '../ai/provider'
 import { providerName, recordAudit } from '../quality/audit' // M2a Task 4:导演 AI 调用账本(chatText 收敛)
+import { analyze as analyzeDeai } from '../quality/deai' // 确定性去 AI 味规则引擎接入自审闭环
+
+/** 是否为用户主动取消(AbortSignal)。 */
+function isAbortErr(err: unknown): boolean {
+  return (
+    typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'AbortError'
+  )
+}
 
 /** 可索引对象守卫(AI JSON 由对象/数组构成,不含函数)。 */
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -82,6 +91,10 @@ const STYLE_MAX_CHARS = 3000
 const MAX_PARSE_ATTEMPTS = 3
 /** selfcheck JSON 每次重试上限(防坏 JSON 卡死;仍失败按「未通过」处理,不阻塞落盘)。 */
 const SELFCHECK_RETRIES = 3
+/** 本地确定性去 AI 味触发返修的分数阈值(≥35 为中高度模板腔,即便 LLM 自审放行也会强制带问题返修)。 */
+export const DEAI_REPAIR_THRESHOLD = 35
+/** 导演台滚动记忆窗口:拉取当前章之前最近 5 章结构化摘要注入大纲与正文。 */
+const RECENT_SUMMARY_WINDOW = 5
 /** 写锁文件(防跨进程/实例重入)。 */
 const LOCK_NAME = '写锁.json'
 /** 写锁过期阈值:超过则视为陈旧锁,允许抢占(崩溃遗留不永久卡死)。 */
@@ -163,14 +176,15 @@ export class Director {
   // ---- 公开方法(与计划 Task 4 Interface 一致) ------------------------------
 
   /** 方向提案:读偏好(可空)→ menu 阶段 → 归一方向卡;书不存在抛中文。 */
-  async proposeMenu(bookId: string, 输入?: string): Promise<{ 卡: MenuCard[] }> {
+  async proposeMenu(bookId: string, 输入?: string, signal?: AbortSignal): Promise<{ 卡: MenuCard[] }> {
     await this.requireBook(bookId)
     const 偏好 = await readPreferences(this.root, bookId) // 可空;menu 提示词当前不渲染,留作后续
     const 卡 = await this.chatJson(
       'menu',
       { 用户输入: 输入, 偏好: this.prefTail(偏好) },
       (v) => this.menuCardsOf(v),
-      '方向提案'
+      '方向提案',
+      signal
     )
     return { 卡 }
   }
@@ -186,8 +200,17 @@ export class Director {
     await saveState(this.root, bookId, { ...st, step: 'menu' })
   }
 
+  /** 读取已选定的方向卡(未选定返回 null)。 */
+  async getMenu(bookId: string): Promise<MenuCard | null> {
+    await this.requireBook(bookId)
+    return readMenu(this.root, bookId)
+  }
+
   /** 全书规划:主方案(重试≤3)+ 尽力备选一版;成功后 state.step=plan-review。 */
-  async generatePlan(bookId: string): Promise<{ plan: PlanDoc; 候选: PlanDoc[] }> {
+  async generatePlan(
+    bookId: string,
+    opts: { includeAlt?: boolean; signal?: AbortSignal } = {}
+  ): Promise<{ plan: PlanDoc; 候选: PlanDoc[] }> {
     await this.requireBook(bookId)
     const chosen = await readMenu(this.root, bookId)
     if (chosen === null) throw new Error('尚未选定题材方向(请先调用 chooseMenu 圈定方向卡)')
@@ -196,12 +219,15 @@ export class Director {
       用户输入: this.renderMenuChoice(chosen),
       偏好: this.prefTail(偏好)
     }
-    const plan = await this.chatJson('plan', input, normalizePlanDoc, '全书规划')
+    const plan = await this.chatJson('plan', input, normalizePlanDoc, '全书规划', opts.signal)
     let 候选: PlanDoc[] = []
-    try {
-      候选 = [await this.chatJson('plan', input, normalizePlanDoc, '备选方案')]
-    } catch {
-      候选 = [] // 备选尽力而为:主方案可用时不让备选失败阻塞流水线
+    if (opts.includeAlt !== false) {
+      try {
+        候选 = [await this.chatJson('plan', input, normalizePlanDoc, '备选方案', opts.signal)]
+      } catch (err) {
+        if (opts.signal?.aborted || isAbortErr(err)) throw new Error('已取消')
+        候选 = [] // 备选尽力而为:主方案可用时不让备选失败阻塞流水线
+      }
     }
     const st = await readState(this.root, bookId)
     await saveState(this.root, bookId, { ...st, step: 'plan-review' })
@@ -216,8 +242,28 @@ export class Director {
     await saveState(this.root, bookId, { ...st, step: 'approved' })
   }
 
+  /** 读取已落盘的某章章纲(不存在返回 null;用于断点恢复与就地编辑)。 */
+  async getChapterPlan(bookId: string, sortKey: string): Promise<ChapterPlan | null> {
+    await this.requireBook(bookId)
+    this.assertKey(sortKey)
+    return readChapterPlan(this.root, bookId, sortKey)
+  }
+
+  /** 保存作者手动编辑后的章纲到 _plan/章纲/{sortKey}.json。 */
+  async updateChapterPlan(bookId: string, sortKey: string, cp: ChapterPlan): Promise<ChapterPlan> {
+    await this.requireBook(bookId)
+    this.assertKey(sortKey)
+    const next: ChapterPlan = { ...cp, sortKey }
+    await saveChapterPlan(this.root, bookId, next)
+    const st = await readState(this.root, bookId)
+    if (st.step !== 'awaiting-review' || st.currentKey !== sortKey) {
+      await saveState(this.root, bookId, { ...st, step: 'rolling', currentKey: sortKey })
+    }
+    return next
+  }
+
   /** 滚动规划下一章:校验键 → 读 plan/偏好/前章末/风格 → outline → 回填键 → 存章纲。 */
-  async planNextChapter(bookId: string, sortKey: string): Promise<ChapterPlan> {
+  async planNextChapter(bookId: string, sortKey: string, signal?: AbortSignal): Promise<ChapterPlan> {
     await this.requireBook(bookId)
     this.assertKey(sortKey)
     // ② 状态机约束:章纲只能在全书规划已批准(plan.json 落盘)之后滚动,杜绝从菜单/规划态直接 next。
@@ -227,15 +273,25 @@ export class Director {
       throw new Error('全书规划尚未批准(请先完成「规划审阅 → 批准启动」,再滚动章纲)')
     }
     const 偏好 = await readPreferences(this.root, bookId)
-    const 前章末尾 = await this.prevTailOf(bookId, sortKey) // 上一章末 ~600 字;书首章为空
+    const 前章末尾 = await this.prevTailOf(bookId, sortKey) // 上一章末衔接锚点;书首章为空
+    const 前章摘要 = await this.recentSummariesOf(bookId, sortKey) // 最近前章结构化剧情时间线
     const 风格 = await this.styleOf(bookId)
     const 设定 = await this.settingsOf(bookId) // M2b Task 3:角色/世界观档案注入(角色文件优先去重人物卡)
     const planInjected = plan === null ? plan : dedupePlanCharacters(plan, new Set(设定.charNames))
     const cp = await this.chatJson(
       'outline',
-      { plan: planInjected, 偏好: this.prefTail(偏好), 前章末尾, 风格, 设定: 设定.text, sortKey },
+      {
+        plan: planInjected,
+        偏好: this.prefTail(偏好),
+        前章摘要: 前章摘要 || undefined,
+        前章末尾,
+        风格,
+        设定: 设定.text,
+        sortKey
+      },
       normalizeChapterPlan,
-      '章纲'
+      '章纲',
+      signal
     )
     cp.sortKey = sortKey // 回填真实归档键(章纲 JSON 不含编号字段;禁止 ''.json)
     await saveChapterPlan(this.root, bookId, cp)
@@ -264,7 +320,8 @@ export class Director {
   async writeChapter(
     bookId: string,
     sortKey: string,
-    externalRepair?: string
+    externalRepair?: string,
+    signal?: AbortSignal
   ): Promise<ChapterOutcome> {
     await this.requireBook(bookId)
     this.assertKey(sortKey)
@@ -289,12 +346,20 @@ export class Director {
       // 1) 目标章节定位 + 旧稿兜底快照(绝不静默覆盖未快照的旧稿)
       const chapterId = await this.resolveChapterId(bookId, sortKey, cp)
 
-      // 2) 组装上下文(章纲/偏好尾/风格/前章末/角色与世界观设定)
+      // 2) 组装上下文(章纲/偏好尾/风格/前情摘要/前章末/角色与世界观设定)
       const 偏好 = this.prefTail(await readPreferences(this.root, bookId))
       const 风格 = await this.styleOf(bookId)
+      const 前章摘要 = await this.recentSummariesOf(bookId, sortKey)
       const 前章末尾 = await this.prevTailOf(bookId, sortKey)
       const 设定 = (await this.settingsOf(bookId)).text // M2b Task 3:档案注入正文生成(正文不得与档案冲突)
-      const writeInput: DirectorInput = { 章纲: cp, 偏好, 风格, 前章末尾, 设定 }
+      const writeInput: DirectorInput = {
+        章纲: cp,
+        偏好,
+        风格,
+        前章摘要: 前章摘要 || undefined,
+        前章末尾,
+        设定
+      }
 
       // 外部返修意见(质检卡一致性问题回流):非空时首稿即"带问题修旧稿"——
       // 已有非空旧稿则一并注入【上一稿正文】,让模型在原稿上修订而非另起炉灶。
@@ -306,7 +371,7 @@ export class Director {
       }
 
       // 3) 生成正文 + 自审(自审不过带问题在原稿上再修一次;见 generateWithSelfCheck)
-      const { 正文, sc } = await this.generateWithSelfCheck(cp, writeInput, repair)
+      const { 正文, sc } = await this.generateWithSelfCheck(cp, writeInput, repair, signal)
 
       // 4) 落盘(saveChapter 自带 10min 窗口快照,与上方 forceSnapshot 叠加无妨)
       const saved = await saveChapter(this.root, bookId, chapterId, 正文, {
@@ -429,7 +494,8 @@ export class Director {
    *    动作由调用方按阶段给(方向提案/全书规划/章纲/正文生成/自审检查…),provider 记
    *    'mock'(mock://)或 baseUrl 的 host;io.auditFile 缺省则零行为变化。
    */
-  private async chatText(messages: ChatMsg[], 动作: string): Promise<string> {
+  private async chatText(messages: ChatMsg[], 动作: string, signal?: AbortSignal): Promise<string> {
+    if (signal?.aborted) throw new Error('已取消')
     const settings = await loadSettings(this.io.settingsFile)
     const p = settings.providers.find((x) => x.isDefault === true) ?? settings.providers[0] ?? null
     if (p === null) throw new Error('请先在设置中配置 AI 服务商')
@@ -440,12 +506,17 @@ export class Director {
     ) => Promise<StreamResult> = isMockUrl(p.baseUrl)
       ? (opts, deps) => mockStream(opts, deps.onChunk, deps.signal)
       : (opts, deps) => this.io.streamChat(opts, deps)
-    const r = await recordAudit(
-      this.io.auditFile,
-      { 场景: 'director', 动作, provider: providerName(p.baseUrl) },
-      () => engine(o, { onChunk: () => undefined })
-    )
-    return r.text
+    try {
+      const r = await recordAudit(
+        this.io.auditFile,
+        { 场景: 'director', 动作, provider: providerName(p.baseUrl) },
+        () => engine(o, { onChunk: () => undefined, signal })
+      )
+      return r.text
+    } catch (err) {
+      if (signal?.aborted || isAbortErr(err)) throw new Error('已取消')
+      throw err
+    }
   }
 
   /**
@@ -456,7 +527,8 @@ export class Director {
     phase: DirectorPhase,
     input: DirectorInput,
     normalize: (v: unknown) => T | null,
-    label: string
+    label: string,
+    signal?: AbortSignal
   ): Promise<T> {
     // 盲重试的根因:前几次重采样用完全相同的 messages,模型不知道上次输出哪里不对。
     // 第 2、3 次重试时把"上次返回未通过校验"作为一条 user 反馈追加到本轮消息末尾,
@@ -468,7 +540,7 @@ export class Director {
       if (lastFeedback !== null) {
         messages.push({ role: 'user', content: lastFeedback })
       }
-      const text = await this.chatText(messages, label)
+      const text = await this.chatText(messages, label, signal)
       const parsed = extractJson<unknown>(text)
       if (parsed !== null) {
         const norm = normalize(parsed)
@@ -523,6 +595,25 @@ export class Director {
     return collectSettingInjection(this.root, bookId)
   }
 
+  /** 拉取当前章之前最近 N 章的结构化摘要(_plan/摘要/*.json),补齐长篇剧情记忆;无摘要返回 ''。 */
+  private async recentSummariesOf(bookId: string, sortKey: string): Promise<string> {
+    const prevKeys = (await listChapters(this.root, bookId))
+      .filter((c) => c.sortKey < sortKey)
+      .map((c) => c.sortKey)
+      .slice(-RECENT_SUMMARY_WINDOW)
+    if (prevKeys.length === 0) return ''
+    const rows: string[] = []
+    for (const key of prevKeys) {
+      const s = await readSummary(this.root, bookId, key)
+      if (s === null || s.摘要.trim() === '') continue
+      const segs = [`第 ${key} 章:${s.摘要.trim()}`]
+      if (s.关键变化.length > 0) segs.push(`关键变化:${s.关键变化.join('；')}`)
+      if (s.出场人物.length > 0) segs.push(`出场:${s.出场人物.join('、')}`)
+      rows.push(segs.join(' | '))
+    }
+    return rows.join('\n')
+  }
+
   /** 上一章末尾(sortKey 严格小于目标的最大键);无前章/空正文 → ''。 */
   private async prevTailOf(bookId: string, sortKey: string): Promise<string> {
     let prevId: string | null = null
@@ -559,9 +650,9 @@ export class Director {
   }
 
   /** 生成一章正文(空结果视为生成失败,抛中文,由上层回退 writing 态)。 */
-  private async generateBody(writeInput: DirectorInput): Promise<string> {
+  private async generateBody(writeInput: DirectorInput, signal?: AbortSignal): Promise<string> {
     const text = (
-      await this.chatText(buildDirectorMessages('write', writeInput), '正文生成')
+      await this.chatText(buildDirectorMessages('write', writeInput), '正文生成', signal)
     ).trim()
     if (text === '') throw new Error('正文生成结果为空,请重试')
     return text
@@ -576,33 +667,59 @@ export class Director {
   private async generateWithSelfCheck(
     cp: ChapterPlan,
     writeInput: DirectorInput,
-    externalRepair: string
+    externalRepair: string,
+    signal?: AbortSignal
   ): Promise<{ 正文: string; sc: SelfCheckResult | null }> {
-    let 正文 = await this.generateBody(writeInput)
-    let sc = await this.runSelfCheck(cp, 正文)
-    if (sc === null || !sc.通过) {
-      const selfIssues = formatSelfCheckIssues(sc)
-      // 外部返修意见(一致性问题)与自审问题并列:先外部、后自审,模型两拨都看得到。
+    let 正文 = await this.generateBody(writeInput, signal)
+    let sc = await this.runSelfCheck(cp, 正文, signal)
+    // 确定性去 AI 味双引擎护栏(零额外 token):本地规则引擎命中高分 AI 腔时强制并入自审问题触发返修。
+    const deai = analyzeDeai(正文)
+    const deaiIssues =
+      deai.score >= DEAI_REPAIR_THRESHOLD
+        ? deai.hits
+            .slice(0, 4)
+            .map((h) => `去 AI 味规则命中(${h.rule} ×${h.count}${h.sample ? `，如「${h.sample}」` : ''})`)
+        : []
+    const needRepair = sc === null || !sc.通过 || deaiIssues.length > 0
+    if (needRepair) {
+      const mergedSc: SelfCheckResult | null =
+        sc === null
+          ? deaiIssues.length > 0
+            ? { 通过: false, 问题: deaiIssues, 建议: '清除上述模板化 AI 表达,改用具体动作与感官细节重写。' }
+            : null
+          : {
+              通过: false,
+              问题: [...sc.问题, ...deaiIssues],
+              建议:
+                sc.建议.trim() !== ''
+                  ? sc.建议
+                  : '清除上述 AI 腔与模板表达,用具体场景与对话推进情节。'
+            }
+      const selfIssues = formatSelfCheckIssues(mergedSc)
+      // 外部返修意见(一致性问题)与自审/去AI味问题并列:先外部、后自审,模型两拨都看得到。
       const 返修意见 =
         externalRepair !== '' && selfIssues !== ''
           ? `【外部检查指出的问题】\n${externalRepair}\n\n【自审指出的问题】\n${selfIssues}`
           : externalRepair !== ''
             ? externalRepair
             : selfIssues
-      正文 = await this.generateBody({ ...writeInput, 返修意见, 上一稿: 正文 })
-      // 省 token:重写后不再第二次自审(最多一次返修,再审一次价值有限却多烧一次调用);
-      // 重写结果直接落盘,首稿问题并入 sc 报告给人看。
-      sc = { 通过: false, 问题: sc?.问题 ?? ['首次自审无法解析'], 建议: sc?.建议 ?? '' }
+      正文 = await this.generateBody({ ...writeInput, 返修意见, 上一稿: 正文 }, signal)
+      // 省 token:重写后不再第二次自审(最多一次返修);首稿问题并入 sc 报告给人看。
+      sc = {
+        通过: false,
+        问题: mergedSc?.问题 ?? ['首次自审无法解析'],
+        建议: mergedSc?.建议 ?? ''
+      }
     }
     return { 正文, sc }
   }
 
   /** selfcheck:对照章纲审正文;JSON 无法解析时重采样重试(≤3),仍失败返回 null。 */
-  private async runSelfCheck(cp: ChapterPlan, 正文: string): Promise<SelfCheckResult | null> {
+  private async runSelfCheck(cp: ChapterPlan, 正文: string, signal?: AbortSignal): Promise<SelfCheckResult | null> {
     for (let attempt = 1; attempt <= SELFCHECK_RETRIES; attempt++) {
       const messages = buildDirectorMessages('selfcheck', { 章纲: cp })
       messages.push({ role: 'user', content: 正文 }) // 待审正文由调用方追加为末条 user
-      const parsed = extractJson<unknown>(await this.chatText(messages, '自审检查'))
+      const parsed = extractJson<unknown>(await this.chatText(messages, '自审检查', signal))
       if (parsed !== null) {
         const r = normalizeSelfCheck(parsed)
         if (r !== null) return r

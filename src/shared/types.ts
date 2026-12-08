@@ -112,6 +112,7 @@ export const AUDIT_SCENES = [
   'summary',
   'consistency',
   'distill',
+  'assistant',
   'test',
   /** M3 Task 4:一键发布/撤销发布的流程记账(不进 AI 调用语义,只记动作与成败) */
   'publish',

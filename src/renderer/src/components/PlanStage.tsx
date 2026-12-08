@@ -1,19 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import type { DirectorPlanDoc } from '../lib/api'
 
 interface PlanStageProps {
   bookId: string
-  /** 批准成功后回调(携带最终定稿的规划,父级据此展示「已批准」)。 */
+  /** 批准或保存规划后回调 */
   onApproved: (doc: DirectorPlanDoc) => void
+  /** 返回上一步重选方向 */
+  onBack?: () => void
 }
 
-/** 错误文案兜底。 */
 function msgOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause)
 }
 
-/** 深拷贝 PlanDoc(纯数据,浅层展开即可;避免共享引用导致多方案互相污染)。 */
 function cloneDoc(doc: DirectorPlanDoc): DirectorPlanDoc {
   return {
     ...doc,
@@ -23,410 +23,380 @@ function cloneDoc(doc: DirectorPlanDoc): DirectorPlanDoc {
   }
 }
 
+function emptyPlan(): DirectorPlanDoc {
+  return {
+    题材: '',
+    卖点: [''],
+    世界观: '',
+    人物: [{ 姓名: '', 定位: '主角', 性格: '', 家庭关系: '' }],
+    卷: [{ 标题: '第一卷', 走向: '', 章数建议: 10 }]
+  }
+}
+
 /**
- * 导演台 · 规划审阅(M1.5 Task 7):
- * 进入自动调 plan 生成「主方案 + 备选」;顶部可切换方案,字段分区
- * (题材/卖点/世界观/人物/卷)以可编辑表单展示;底部【批准并开始导演】
- * → approve(bookId, doc) 落盘批准态(真正的逐章生成 next/write 在下一步开放)。
+ * 导演台 · 阶段 2：全书规划（大纲唯一事实来源）。
+ * - 挂载只读磁盘上已有 plan.json，绝不自动覆盖或烧 Token；
+ * - 无规划时可显式点「AI 生成规划」（默认单版，省一半 Token）或「空白手写」；
+ * - 已有规划时随时可编辑并保存。
  */
-export default function PlanStage({ bookId, onApproved }: PlanStageProps): React.JSX.Element {
-  /** 方案草稿列表:drafts[0] = 主方案,drafts[i>0] = 备选 i(各自独立可编辑)。 */
-  const [drafts, setDrafts] = useState<DirectorPlanDoc[] | null>(null)
-  const [active, setActive] = useState(0)
-  /** plan 生成中(进入即自动生成一批) */
-  const [generating, setGenerating] = useState(true)
-  const [genError, setGenError] = useState<string | null>(null)
-  const [approving, setApproving] = useState(false)
-  const [approveError, setApproveError] = useState<string | null>(null)
-  /** 章数建议输入原文(键 `${方案序号}:${卷序号}`;与 draft 分离,避免数字输入抖动) */
-  const [volCountText, setVolCountText] = useState<Record<string, string>>({})
-  /** 请求序号:换书/重试使在途 plan 响应失效 */
+export default function PlanStage({ bookId, onApproved, onBack }: PlanStageProps): React.JSX.Element {
+  const [doc, setDoc] = useState<DirectorPlanDoc | null>(null)
+  const [alreadyApproved, setAlreadyApproved] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [generating, setGenerating] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [volCountText, setVolCountText] = useState<Record<number, string>>({})
   const seqRef = useRef(0)
 
-  /**
-   * 生成主方案 + 备选(挂载自动执行;失败可点【重新生成】重试)。
-   * auto=true 供挂载自动调用:首屏不重复置忙碌态(初始值已就位),避免在 effect 内同步 setState;
-   * 手动重试(auto=false)才同步置忙碌/清错误。
-   */
-  const generate = useCallback(
-    async (auto: boolean): Promise<void> => {
-      const seq = ++seqRef.current
-      if (!auto) {
-        setGenerating(true)
-        setGenError(null)
-        setApproveError(null)
-      }
-      try {
-        const res = await api.director.plan(bookId)
-        if (seq !== seqRef.current) return
-        const list = [res.plan, ...res.候选]
-        setDrafts(list.map(cloneDoc))
-        setActive(0)
-        setVolCountText({})
-      } catch (cause) {
-        if (seq !== seqRef.current) return
-        setGenError(`规划生成失败 · ${msgOf(cause)}`)
-      } finally {
-        if (seq === seqRef.current) setGenerating(false)
-      }
-    },
-    [bookId]
-  )
-
   useEffect(() => {
-    // 进入规划阶段自动生成(经 await 悬挂调用,effect 同步段不触碰 setState)
-    void (async (): Promise<void> => {
-      await generate(true)
-    })()
+    let alive = true
+    setLoading(true)
+    setError(null)
+    void api.director
+      .status(bookId)
+      .then((st) => {
+        if (!alive) return
+        if (st.plan != null) {
+          setDoc(cloneDoc(st.plan))
+          setAlreadyApproved(st.planApproved)
+        } else {
+          setDoc(null)
+          setAlreadyApproved(false)
+        }
+      })
+      .catch((cause) => {
+        if (alive) setError(`读取规划失败 · ${msgOf(cause)}`)
+      })
+      .finally(() => {
+        if (alive) setLoading(false)
+      })
     return () => {
+      alive = false
       seqRef.current += 1
     }
-  }, [generate])
+  }, [bookId])
 
-  const activeDoc = drafts !== null ? drafts[active] : null
+  const generateWithAi = async (): Promise<void> => {
+    if (generating || saving) return
+    const seq = ++seqRef.current
+    setGenerating(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await api.director.plan(bookId, { includeAlt: false })
+      if (seq !== seqRef.current) return
+      setDoc(cloneDoc(res.plan))
+      setVolCountText({})
+      setNotice('已生成全书规划草稿，你可以按需修改后保存批准。')
+    } catch (cause) {
+      if (seq !== seqRef.current) return
+      setError(`规划生成失败 · ${msgOf(cause)}`)
+    } finally {
+      if (seq === seqRef.current) setGenerating(false)
+    }
+  }
 
-  /** 方案级字段补丁(题材/世界观/卖点等)。 */
+  const cancelGenerate = (): void => {
+    seqRef.current += 1
+    setGenerating(false)
+    void api.director.cancel(bookId)
+  }
+
   const patchDoc = (patch: Partial<DirectorPlanDoc>): void => {
-    setDrafts((prev) =>
-      prev === null ? prev : prev.map((d, i) => (i === active ? { ...d, ...patch } : d))
-    )
+    setDoc((prev) => (prev === null ? prev : { ...prev, ...patch }))
   }
-  /** 人物字段补丁。 */
-  const patchPerson = (
-    personIndex: number,
-    patch: Partial<DirectorPlanDoc['人物'][number]>
-  ): void => {
-    setDrafts((prev) =>
+
+  const patchPerson = (idx: number, patch: Partial<DirectorPlanDoc['人物'][number]>): void => {
+    setDoc((prev) =>
       prev === null
         ? prev
-        : prev.map((d, i) =>
-            i === active
-              ? { ...d, 人物: d.人物.map((p, pi) => (pi === personIndex ? { ...p, ...patch } : p)) }
-              : d
-          )
+        : { ...prev, 人物: prev.人物.map((p, i) => (i === idx ? { ...p, ...patch } : p)) }
     )
   }
-  /** 追加一位空白人物(默认家庭关系为空 = 无家庭关系)。 */
+
   const addPerson = (): void => {
-    setDrafts((prev) =>
+    setDoc((prev) =>
       prev === null
         ? prev
-        : prev.map((d, i) =>
-            i === active
-              ? { ...d, 人物: [...d.人物, { 姓名: '', 定位: '', 性格: '', 家庭关系: '' }] }
-              : d
-          )
-    )
-  }
-  /** 删除某位人物(按序号;不动其他人物)。 */
-  const removePerson = (personIndex: number): void => {
-    setDrafts((prev) =>
-      prev === null
-        ? prev
-        : prev.map((d, i) =>
-            i === active ? { ...d, 人物: d.人物.filter((_, pi) => pi !== personIndex) } : d
-          )
-    )
-  }
-  /** 卷字段补丁(章数建议为数字字段,走文本再解析,见 approve)。 */
-  const patchVol = (volIndex: number, patch: Partial<DirectorPlanDoc['卷'][number]>): void => {
-    setDrafts((prev) =>
-      prev === null
-        ? prev
-        : prev.map((d, i) =>
-            i === active
-              ? { ...d, 卷: d.卷.map((v, vi) => (vi === volIndex ? { ...v, ...patch } : v)) }
-              : d
-          )
+        : { ...prev, 人物: [...prev.人物, { 姓名: '', 定位: '', 性格: '', 家庭关系: '' }] }
     )
   }
 
-  /** 卖点文本行 ↔ string[]:每行一条,空行剔除。 */
-  const sellingLinesOf = (doc: DirectorPlanDoc): string => doc.卖点.join('\n')
-  const patchSellingLines = (text: string): void => {
-    const 卖点 = text
-      .split('\n')
-      .map((s) => s.trim())
-      .filter((s) => s !== '')
-    patchDoc({ 卖点 })
+  const removePerson = (idx: number): void => {
+    setDoc((prev) =>
+      prev === null ? prev : { ...prev, 人物: prev.人物.filter((_, i) => i !== idx) }
+    )
   }
 
-  const volCountValue = (docIndex: number, volIndex: number): string => {
-    const doc = drafts?.[docIndex]
-    if (!doc) return ''
-    const raw = volCountText[`${docIndex}:${volIndex}`]
-    return raw !== undefined ? raw : String(doc.卷[volIndex]?.章数建议 ?? '')
+  const patchVol = (idx: number, patch: Partial<DirectorPlanDoc['卷'][number]>): void => {
+    setDoc((prev) =>
+      prev === null
+        ? prev
+        : { ...prev, 卷: prev.卷.map((v, i) => (i === idx ? { ...v, ...patch } : v)) }
+    )
   }
 
-  /** 批准:把当前方案(含章数文本解析回数字)作为全书规划落盘。 */
-  const approve = async (): Promise<void> => {
-    const doc = drafts !== null ? drafts[active] : null
-    if (!doc || approving || generating) return
+  const addVol = (): void => {
+    setDoc((prev) =>
+      prev === null
+        ? prev
+        : { ...prev, 卷: [...prev.卷, { 标题: `第${prev.卷.length + 1}卷`, 走向: '', 章数建议: 10 }] }
+    )
+  }
+
+  const removeVol = (idx: number): void => {
+    setDoc((prev) =>
+      prev === null ? prev : { ...prev, 卷: prev.卷.filter((_, i) => i !== idx) }
+    )
+  }
+
+  const approveAndSave = async (): Promise<void> => {
+    if (doc === null || saving || generating) return
     const finalDoc: DirectorPlanDoc = {
       ...doc,
       卖点: doc.卖点.map((s) => s.trim()).filter((s) => s !== ''),
       卷: doc.卷.map((v, vi) => {
-        const raw = volCountText[`${active}:${vi}`]
+        const raw = volCountText[vi]
         if (raw === undefined || raw.trim() === '') return v
         const parsed = Number.parseInt(raw, 10)
         return Number.isNaN(parsed) || parsed < 1 ? v : { ...v, 章数建议: parsed }
       })
     }
-    setApproving(true)
-    setApproveError(null)
+    setSaving(true)
+    setError(null)
+    setNotice(null)
     try {
       await api.director.approve(bookId, finalDoc)
+      setDoc(cloneDoc(finalDoc))
+      setAlreadyApproved(true)
+      setNotice('全书规划已保存并生效。')
       onApproved(finalDoc)
     } catch (cause) {
-      setApproveError(`批准失败 · ${msgOf(cause)}`)
-      setApproving(false)
+      setError(`保存失败 · ${msgOf(cause)}`)
+    } finally {
+      setSaving(false)
     }
   }
 
-  if (drafts === null) {
-    if (generating) {
-      return (
-        <div className="plan-stage">
-          <div className="director-busy plan-loading">AI 正在构思全书规划…(主方案与备选)</div>
-        </div>
-      )
-    }
-    return (
-      <div className="plan-stage">
-        <p className="director-error" role="alert">
-          {genError ?? '规划生成失败,请重试。'}
-        </p>
-        <div className="plan-actions">
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={generating}
-            onClick={() => {
-              void generate(false)
-            }}
-          >
-            重新生成
-          </button>
-        </div>
-      </div>
-    )
+  if (loading) {
+    return <div className="dir-loading">正在读取全书规划…</div>
   }
 
-  const editingLocked = approving || generating
+  const locked = generating || saving
 
   return (
-    <div className="plan-stage">
-      <div className="plan-head">
-        <div className="plan-title-row">
-          <h3 className="plan-title">规划审阅</h3>
-          <span className="plan-hint-chip">可逐节修改 · 批准后即定稿</span>
+    <div className="dir-stage">
+      <div className="dir-stage-head">
+        <div>
+          <h2 className="dir-h2">全书规划</h2>
+          <p className="dir-desc">
+            {alreadyApproved
+              ? '当前规划已生效，你可以随时修改并重新保存；所有章节生成与一致性检查均以此为准。'
+              : '由 AI 按已选方向生成，或直接从空白手写；确认保存后即可开始逐章创作。'}
+          </p>
         </div>
-        <p className="plan-sub">
-          AI 依你选定的方向拟出主方案与备选;点开任一方案,把最终想要的那一版批准为全书规划。
-        </p>
+        <div className="dir-head-actions">
+          {onBack ? (
+            <button type="button" className="btn" disabled={locked} onClick={onBack}>
+              ← 返回定方向
+            </button>
+          ) : null}
+          {generating ? (
+            <button type="button" className="btn btn-danger" onClick={cancelGenerate}>
+              停止生成
+            </button>
+          ) : (
+            <button type="button" className="btn" disabled={locked} onClick={() => void generateWithAi()}>
+              {doc ? 'AI 重新生成' : 'AI 生成规划'}
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="seg-tabs" role="tablist" aria-label="选择要审阅的规划方案">
-        {drafts.map((doc, index) => (
-          <button
-            key={index === 0 ? 'main' : `alt-${index}`}
-            type="button"
-            role="tab"
-            data-plan-index={index}
-            aria-selected={index === active}
-            className={'seg-tab' + (index === active ? ' active' : '')}
-            disabled={editingLocked}
-            onClick={() => setActive(index)}
-          >
-            <span className="seg-tab-label">{index === 0 ? '主方案' : `备选 ${index}`}</span>
-            <span className="seg-tab-meta">
-              {doc.卷.length} 卷 · {doc.人物.length} 人
-            </span>
-          </button>
-        ))}
-      </div>
+      {error ? (
+        <div className="dir-alert" role="alert">
+          {error}
+        </div>
+      ) : null}
+      {notice ? (
+        <div className="dir-ok" role="status">
+          {notice}
+        </div>
+      ) : null}
 
-      {activeDoc ? (
-        <>
-          {/* 方向:题材 / 卖点 / 世界观 */}
-          <section className="plan-card">
-            <div className="plan-card-title">方向</div>
-            <div className="plan-grid2">
-              <div className="plan-field">
-                <label className="form-label">题材</label>
-                <input
-                  className="form-input"
-                  value={activeDoc.题材}
-                  disabled={editingLocked}
-                  onChange={(event) => patchDoc({ 题材: event.target.value })}
-                />
-              </div>
-              <div className="plan-field">
-                <label className="form-label">卖点(每行一条)</label>
-                <textarea
-                  className="form-input form-textarea"
-                  rows={3}
-                  value={sellingLinesOf(activeDoc)}
-                  disabled={editingLocked}
-                  onChange={(event) => patchSellingLines(event.target.value)}
-                />
-              </div>
-            </div>
-            <div className="plan-field">
-              <label className="form-label">世界观</label>
-              <textarea
-                className="form-input form-textarea"
-                rows={4}
-                value={activeDoc.世界观}
-                disabled={editingLocked}
-                onChange={(event) => patchDoc({ 世界观: event.target.value })}
-              />
-            </div>
-          </section>
+      {generating ? <div className="dir-loading">AI 正在拟定全书规划…</div> : null}
 
-          {/* 人物 */}
-          <section className="plan-card">
-            <div className="plan-card-title">
-              人物 · 共 {activeDoc.人物.length} 位
-              <button
-                type="button"
-                className="btn btn-mini"
-                disabled={editingLocked}
-                onClick={addPerson}
-                title="在规划里加一位新人物"
-              >
-                ＋新增人物
+      {doc === null ? (
+        !generating ? (
+          <div className="dir-empty-box">
+            <p style={{ margin: '0 0 14px' }}>这本书还没有全书规划。</p>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-primary" onClick={() => void generateWithAi()}>
+                AI 生成全书规划
+              </button>
+              <button type="button" className="btn" onClick={() => setDoc(emptyPlan())}>
+                从空白手写规划
               </button>
             </div>
-            {activeDoc.人物.map((person, personIndex) => (
-              <div className="plan-sub-card" key={personIndex}>
-                <div className="plan-sub-card-head">
-                  <span className="plan-sub-card-no">人物 {personIndex + 1}</span>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label={`删除人物 ${person.姓名 || personIndex + 1}`}
-                    title="从规划中删除这位人物"
-                    disabled={editingLocked}
-                    onClick={() => removePerson(personIndex)}
-                  >
-                    ✕
-                  </button>
-                </div>
-                <div className="plan-grid2">
-                  <div className="plan-field">
-                    <label className="form-label">姓名</label>
+          </div>
+        ) : null
+      ) : (
+        <div className="dir-form-stack">
+          <section className="dir-section">
+            <div className="dir-section-title">核心设定</div>
+            <div className="dir-grid-2">
+              <label className="dir-field">
+                <span>题材</span>
+                <input
+                  className="binput"
+                  value={doc.题材}
+                  disabled={locked}
+                  onChange={(e) => patchDoc({ 题材: e.target.value })}
+                  placeholder="例如：民国悬疑 / 赛博都市"
+                />
+              </label>
+              <label className="dir-field">
+                <span>核心卖点（每行一条）</span>
+                <textarea
+                  rows={3}
+                  value={doc.卖点.join('\n')}
+                  disabled={locked}
+                  onChange={(e) =>
+                    patchDoc({
+                      卖点: e.target.value.split('\n')
+                    })
+                  }
+                />
+              </label>
+            </div>
+            <label className="dir-field" style={{ marginTop: 12 }}>
+              <span>世界观</span>
+              <textarea
+                rows={4}
+                value={doc.世界观}
+                disabled={locked}
+                onChange={(e) => patchDoc({ 世界观: e.target.value })}
+                placeholder="时代背景、力量体系、核心冲突规则"
+              />
+            </label>
+          </section>
+
+          <section className="dir-section">
+            <div className="dir-section-head">
+              <span className="dir-section-title">核心人物（{doc.人物.length}）</span>
+              <button type="button" className="btn btn-mini" disabled={locked} onClick={addPerson}>
+                ＋ 新增人物
+              </button>
+            </div>
+            <div className="dir-list-stack">
+              {doc.人物.map((p, idx) => (
+                <div key={idx} className="dir-row-card">
+                  <div className="dir-grid-3">
                     <input
-                      className="form-input"
-                      value={person.姓名}
-                      disabled={editingLocked}
-                      onChange={(event) => patchPerson(personIndex, { 姓名: event.target.value })}
+                      className="binput"
+                      value={p.姓名}
+                      disabled={locked}
+                      placeholder="姓名"
+                      onChange={(e) => patchPerson(idx, { 姓名: e.target.value })}
                     />
-                  </div>
-                  <div className="plan-field">
-                    <label className="form-label">定位</label>
                     <input
-                      className="form-input"
-                      value={person.定位}
-                      disabled={editingLocked}
-                      onChange={(event) => patchPerson(personIndex, { 定位: event.target.value })}
+                      className="binput"
+                      value={p.定位}
+                      disabled={locked}
+                      placeholder="定位（如主角/反派）"
+                      onChange={(e) => patchPerson(idx, { 定位: e.target.value })}
                     />
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        className="binput"
+                        style={{ flex: 1 }}
+                        value={p.性格}
+                        disabled={locked}
+                        placeholder="性格特征"
+                        onChange={(e) => patchPerson(idx, { 性格: e.target.value })}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-mini"
+                        disabled={locked}
+                        onClick={() => removePerson(idx)}
+                        title="移除人物"
+                      >
+                        ×
+                      </button>
+                    </div>
                   </div>
                 </div>
-                <div className="plan-field">
-                  <label className="form-label">性格</label>
+              ))}
+            </div>
+          </section>
+
+          <section className="dir-section">
+            <div className="dir-section-head">
+              <span className="dir-section-title">分卷走向（{doc.卷.length} 卷）</span>
+              <button type="button" className="btn btn-mini" disabled={locked} onClick={addVol}>
+                ＋ 新增一卷
+              </button>
+            </div>
+            <div className="dir-list-stack">
+              {doc.卷.map((v, idx) => (
+                <div key={idx} className="dir-row-card">
+                  <div className="dir-vol-head">
+                    <input
+                      className="binput"
+                      style={{ flex: 1 }}
+                      value={v.标题}
+                      disabled={locked}
+                      placeholder="卷名"
+                      onChange={(e) => patchVol(idx, { 标题: e.target.value })}
+                    />
+                    <label className="dir-inline-num">
+                      <span>建议章数</span>
+                      <input
+                        className="binput"
+                        style={{ width: 72 }}
+                        value={volCountText[idx] ?? String(v.章数建议)}
+                        disabled={locked}
+                        onChange={(e) => setVolCountText((m) => ({ ...m, [idx]: e.target.value }))}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-mini"
+                      disabled={locked || doc.卷.length <= 1}
+                      onClick={() => removeVol(idx)}
+                      title="删除此卷"
+                    >
+                      ×
+                    </button>
+                  </div>
                   <textarea
-                    className="form-input form-textarea"
                     rows={2}
-                    value={person.性格}
-                    disabled={editingLocked}
-                    onChange={(event) => patchPerson(personIndex, { 性格: event.target.value })}
+                    style={{ width: '100%', marginTop: 8 }}
+                    value={v.走向}
+                    disabled={locked}
+                    placeholder="本卷起点、核心转折与卷末悬念"
+                    onChange={(e) => patchVol(idx, { 走向: e.target.value })}
                   />
                 </div>
-                <div className="plan-field">
-                  <label className="form-label">
-                    家庭关系<span className="form-label-optional">可空</span>
-                  </label>
-                  <input
-                    className="form-input"
-                    value={person.家庭关系 ?? ''}
-                    disabled={editingLocked}
-                    placeholder="例如:老吴的徒弟 / 亲生兄妹 / 师徒;留空 = 无家庭关系,写作时不臆造"
-                    onChange={(event) => patchPerson(personIndex, { 家庭关系: event.target.value })}
-                  />
-                </div>
-              </div>
-            ))}
+              ))}
+            </div>
           </section>
 
-          {/* 卷 */}
-          <section className="plan-card">
-            <div className="plan-card-title">卷与走向 · 共 {activeDoc.卷.length} 卷</div>
-            {activeDoc.卷.map((vol, volIndex) => (
-              <div className="plan-sub-card" key={volIndex}>
-                <div className="plan-grid2">
-                  <div className="plan-field">
-                    <label className="form-label">卷标题</label>
-                    <input
-                      className="form-input"
-                      value={vol.标题}
-                      disabled={editingLocked}
-                      onChange={(event) => patchVol(volIndex, { 标题: event.target.value })}
-                    />
-                  </div>
-                  <div className="plan-field">
-                    <label className="form-label">章数建议</label>
-                    <input
-                      className="form-input"
-                      type="number"
-                      min={1}
-                      value={volCountValue(active, volIndex)}
-                      disabled={editingLocked}
-                      onChange={(event) =>
-                        setVolCountText((prev) => ({
-                          ...prev,
-                          [`${active}:${volIndex}`]: event.target.value
-                        }))
-                      }
-                    />
-                  </div>
-                </div>
-                <div className="plan-field">
-                  <label className="form-label">走向</label>
-                  <textarea
-                    className="form-input form-textarea"
-                    rows={3}
-                    value={vol.走向}
-                    disabled={editingLocked}
-                    onChange={(event) => patchVol(volIndex, { 走向: event.target.value })}
-                  />
-                </div>
-              </div>
-            ))}
-          </section>
-        </>
-      ) : null}
-
-      {approveError ? (
-        <p className="director-error" role="alert">
-          {approveError}
-        </p>
-      ) : null}
-
-      <div className="plan-actions">
-        <button
-          type="button"
-          className="btn btn-primary plan-approve"
-          disabled={approving || generating || activeDoc === null}
-          onClick={() => {
-            void approve()
-          }}
-          title="把当前审阅的方案批准为全书规划"
-        >
-          {approving ? '批准中…' : '批准并开始导演'}
-        </button>
-        <span className="plan-actions-note">批准后全书规划即定稿,逐章生成将在下一步开放。</span>
-      </div>
+          <div className="dir-foot-bar">
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={locked}
+              onClick={() => void approveAndSave()}
+            >
+              {saving ? '保存中…' : alreadyApproved ? '保存规划修改并进入逐章创作' : '批准规划并开始逐章创作 →'}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
